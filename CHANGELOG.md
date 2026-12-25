@@ -30,4 +30,4 @@ First standalone WallHub release for Omarchy.
 - Config normalization now preserves explicit `false`/`0` values and backfills missing keys without overwriting user values.
 - `github.repos` updates `.github.repos` without wiping the GitHub token.
 - `hotkey_set` appends a WallHub toggle binding when no plugin binding exists.
-- Scene property parsing supports both the documented text format and linux-wallpaperengine r627 combo/color output.
+- Scene property parsing supports both the documented text format and linux-wallpaperengine r627 combo/color output.- Fixed panel opening/closing and settings rendering: QtQuick Controls text fields no longer receive unsupported grouped padding/border properties, ComboBoxes use writable indices, layout anchors are replaced with layout alignment, and the unavailable `Color.menu.scrim` is replaced with an opaque scrim.
