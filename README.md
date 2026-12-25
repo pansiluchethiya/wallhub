@@ -1,3 +1,15 @@
+<div align="center">
+
+# ☢️ DEPRECATED — ARCHIVED ☢️
+
+**This project is no longer maintained and must not be used.**
+
+WallHub for Omarchy was abandoned because of unresolved panel and wallpaper-loading issues. The repository is archived and read-only; the code remains only as a historical record.
+
+Please use a maintained Omarchy wallpaper plugin or another wallpaper engine instead.
+
+</div>
+
 # WallHub for Omarchy
 
 WallHub is a wallpaper engine for [Omarchy](https://omarchy.org) with rotating local images and videos, playlists, favorites, schedules, per-monitor pins, theme-color matching, GitHub and online sources, and a full settings panel.
