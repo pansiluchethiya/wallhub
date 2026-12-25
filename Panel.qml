@@ -558,6 +558,7 @@ Item {
         centerImp: Math.round(centerCol.implicitWidth),
         cardW: Math.round(cardBox.width),
         cardH: Math.round(cardBox.height),
+        cardColumnH: Math.round(cardColumn.height),
         centerH: Math.round(centerCol.height),
         rowH: Math.round(centerRow.height),
         galleryW: Math.round(galleryContent.width),
@@ -3134,6 +3135,7 @@ Item {
           clip: true
 
           ColumnLayout {
+            id: cardColumn
             anchors.fill: parent
             spacing: 0
 
