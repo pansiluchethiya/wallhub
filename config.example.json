@@ -1,0 +1,29 @@
+{
+  "enabled": true,
+  "intervalMinutes": 10,
+  "mode": "shuffle",
+  "includeImages": true,
+  "includeVideos": true,
+  "transitionMs": 420,
+  "imageFit": "crop",
+  "monitors": {
+  },
+  "schedules": [
+  ],
+  "maxVideoBytes": 524288000,
+  "onlineCacheMaxBytes": 536870912,
+  "pauseOnBattery": false,
+  "pauseWhenIdle": true,
+  "idlePauseSeconds": 120,
+  "muteVideos": true,
+  "wallhaven": {
+    "categories": "111",
+    "purity": "100",
+    "sorting": "random",
+    "atleast": "1920x1080",
+    "ratios": "16x9"
+  },
+  "playlists": [
+  ],
+  "activePlaylist": null
+}

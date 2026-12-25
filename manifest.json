@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.sebas200702.wallhub",
+  "name": "WallHub",
+  "version": "0.5.0",
+  "author": "sebas",
+  "license": "MIT",
+  "description": "WallHub — wallpaper hub: local images+videos with timed shuffle, playlists, favorites, schedules, per-monitor pins, battery/idle/fullscreen-aware playback, local Steam Workshop library (scenes via linux-wallpaperengine), and online search (Wallhaven + MoeWalls + Steam Workshop).",
+  "kinds": [
+    "service",
+    "bar-widget",
+    "panel"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml",
+    "panel": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "WallHub",
+    "category": "Background",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
