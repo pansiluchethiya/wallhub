@@ -2440,7 +2440,6 @@ Item {
         Layout.fillHeight: true
         spacing: 4
         Layout.alignment: Qt.AlignVCenter
-        anchors.right: parent.right
       }
     }
   }
@@ -3324,7 +3323,8 @@ Item {
               Item {
                 id: galleryContent
                 visible: root.page !== "settings"
-                anchors.fill: parent
+                Layout.fillWidth: true
+                Layout.fillHeight: true
 
               // ---- hero: eyebrow + display title (left) · search + chips (right) ----
               GridLayout {
@@ -4390,7 +4390,8 @@ Item {
               Item {
                 id: settingsPage
                 visible: root.page === "settings"
-                anchors.fill: parent
+                Layout.fillWidth: true
+                Layout.fillHeight: true
 
                 ColumnLayout {
                   anchors.fill: parent
@@ -4525,7 +4526,7 @@ Item {
                             color: navItem.selected ? root.overlayBg : "transparent"
                           }
                           Rectangle {
-                            visible: navItem.selected
+                            visible: root.settingsSection === navItem.modelData.id
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -4537,7 +4538,7 @@ Item {
                             anchors.leftMargin: 10
                             spacing: 10
                             AnimIcon {
-                              anchors.verticalCenter: parent.verticalCenter
+                              Layout.verticalCenter: Qt.AlignVCenter
                               name: navItem.modelData.icon
                               size: 16
                               color: navItem.selected ? root.accentText : root.onScrimDim
@@ -4545,7 +4546,7 @@ Item {
                             }
                             HoverHandler { id: navHover }
                             Text {
-                              anchors.verticalCenter: parent.verticalCenter
+                              Layout.verticalCenter: Qt.AlignVCenter
                               textFormat: Text.PlainText
                               text: navItem.modelData.label
                               color: navItem.selected ? root.onScrim : root.onScrimDim
