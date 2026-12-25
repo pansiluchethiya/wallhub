@@ -2503,6 +2503,7 @@ Item {
   Process {
     id: searchProc
     property int tag: 0
+    property string provider: ""
     property string wantSource: ""
     property bool append: false
     property int pendingPage: 1
@@ -3319,12 +3320,15 @@ Item {
               Layout.bottomMargin: 20
               spacing: 14
 
-              // Gallery (hidden on the full Settings page).
-              Item {
+              // Gallery (hidden on the full Settings page). A ColumnLayout
+              // (not a bare Item) so its children are managed and the grid
+              // actually gets a width/height inside the center column.
+              ColumnLayout {
                 id: galleryContent
                 visible: root.page !== "settings"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                spacing: 14
 
               // ---- hero: eyebrow + display title (left) · search + chips (right) ----
               GridLayout {
