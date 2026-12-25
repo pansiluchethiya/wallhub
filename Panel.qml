@@ -164,7 +164,7 @@ Item {
   readonly property color cardBorder: "#3d3d3d"
   readonly property color rowHover: "#242424"
   readonly property color rowHoverText: "#f6f6f6"
-  readonly property color scrimColor: Color.menu.scrim
+  readonly property color scrimColor: "#0b0b0f"
   readonly property color softFill: "#1c1c1c"
   readonly property color insetFill: "#161616"
   readonly property color hoverFill: "#242424"
