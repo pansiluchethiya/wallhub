@@ -4538,7 +4538,7 @@ Item {
                             anchors.leftMargin: 10
                             spacing: 10
                             AnimIcon {
-                              Layout.verticalCenter: Qt.AlignVCenter
+                              Layout.alignment: Qt.AlignVCenter
                               name: navItem.modelData.icon
                               size: 16
                               color: navItem.selected ? root.accentText : root.onScrimDim
@@ -4546,7 +4546,7 @@ Item {
                             }
                             HoverHandler { id: navHover }
                             Text {
-                              Layout.verticalCenter: Qt.AlignVCenter
+                              Layout.alignment: Qt.AlignVCenter
                               textFormat: Text.PlainText
                               text: navItem.modelData.label
                               color: navItem.selected ? root.onScrim : root.onScrimDim
