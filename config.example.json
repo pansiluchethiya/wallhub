@@ -6,24 +6,58 @@
   "includeVideos": true,
   "transitionMs": 420,
   "imageFit": "crop",
-  "monitors": {
-  },
-  "schedules": [
-  ],
+  "monitors": {},
+  "schedules": [],
+  "favorites": [],
+  "playlists": [],
+  "activePlaylist": null,
+  "libraryDirs": [],
   "maxVideoBytes": 524288000,
   "onlineCacheMaxBytes": 536870912,
+  "onlineCacheTtlSeconds": 86400,
+  "onlineWorkers": 12,
   "pauseOnBattery": false,
   "pauseWhenIdle": true,
   "idlePauseSeconds": 120,
   "muteVideos": true,
+  "pauseOnFullscreen": true,
+  "fullscreenIgnore": [],
+  "sceneFps": 30,
+  "hoverPreviews": true,
+  "preferThemeColors": false,
+  "hotkeys": {
+    "open": "SUPER + SHIFT + W",
+    "next": "SUPER + ALT + N"
+  },
   "wallhaven": {
     "categories": "111",
     "purity": "100",
     "sorting": "random",
     "atleast": "1920x1080",
-    "ratios": "16x9"
+    "ratios": "16x9",
+    "apiKey": ""
   },
-  "playlists": [
-  ],
-  "activePlaylist": null
+  "github": {
+    "token": "",
+    "repos": []
+  },
+  "unsplash": {
+    "apiKey": ""
+  },
+  "pexels": {
+    "apiKey": ""
+  },
+  "pixabay": {
+    "apiKey": ""
+  },
+  "endpoints": {
+    "wallhaven": "",
+    "moewalls": "",
+    "unsplash": "",
+    "pexels": "",
+    "pixabay": "",
+    "githubApi": "",
+    "githubRaw": ""
+  },
+  "customEndpoints": []
 }

@@ -1,18 +1,25 @@
 #!/bin/bash
-# WallHub for Omarchy (plugin id io.github.sebas200702.wallhub) — rotating local images+videos + online search.
+# WallHub for Omarchy (plugin id io.github.pansiluchethiya.wallhub) — rotating local images+videos + online search.
 # Fork-inspired by tenzin.live-wallpaper (picker/IPC/state patterns reused).
 set -uo pipefail
 
-readonly plugin_id="io.github.sebas200702.wallhub"
+readonly plugin_id="io.github.pansiluchethiya.wallhub"
 # Pre-marketplace id: its menu rows are still recognized as ours so they
 # are refreshed or removed instead of being treated as user config.
 readonly legacy_plugin_id="sebas.wallpaper-engine"
 readonly plugin_dir="$HOME/.config/omarchy/plugins/$plugin_id"
-readonly state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/wallpaper-engine"
-readonly cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/wallpaper-engine"
+readonly state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/wallhub"
+readonly cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/wallhub"
 readonly online_dir_name="online"
 readonly stock_thumbnail_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/image-selector"
-readonly user_config="$HOME/.config/omarchy/wallpaper-engine.json"
+readonly user_config="$HOME/.config/omarchy/wallhub.json"
+readonly legacy_user_config="$HOME/.config/omarchy/wallpaper-engine.json"
+readonly profiles_dir="$HOME/.config/omarchy/wallhub-profiles"
+readonly active_profile_state="$state_dir/profile"
+readonly hotkeys_file="$HOME/.config/hypr/bindings.lua"
+readonly results_cache_dir="$cache_dir/online/results"
+readonly color_cache="$cache_dir/colors.tsv"
+readonly color_match_min=24
 readonly video_state="$state_dir/video"
 readonly poster_state="$state_dir/poster"
 readonly expected_state="$state_dir/expected"
@@ -22,7 +29,7 @@ readonly history_state="$state_dir/history"
 readonly lastchange_state="$state_dir/last-change"
 readonly paused_state="$state_dir/paused"
 readonly current_state="$state_dir/current"
-# Workshop scene/web dir handed to linux-wallpaperengine (providers/workshop.sh).
+# Workshop scene/web dir handed to linux-wallpaperengine (providers/scenes.sh).
 readonly scene_state="$state_dir/scene"
 readonly online_meta="$state_dir/online-meta.tsv"
 readonly download_progress="$state_dir/download.progress"
@@ -136,10 +143,7 @@ run_curl_tracked() {
 }
 
 # shellcheck disable=SC1091
-[[ -f "$plugin_dir/providers/wallhaven.sh" ]] && source "$plugin_dir/providers/wallhaven.sh"
-[[ -f "$plugin_dir/providers/moewalls.sh" ]] && source "$plugin_dir/providers/moewalls.sh"
-[[ -f "$plugin_dir/providers/steam.sh" ]] && source "$plugin_dir/providers/steam.sh"
-[[ -f "$plugin_dir/providers/workshop.sh" ]] && source "$plugin_dir/providers/workshop.sh"
+[[ -f "$plugin_dir/providers/scenes.sh" ]] && source "$plugin_dir/providers/scenes.sh"
 
 clear_scene_state() {
   rm -f "$scene_state"
@@ -185,6 +189,56 @@ ensure_secure_dir() {
 ensure_secure_dir "$state_dir" || exit 1
 ensure_secure_dir "$cache_dir" || exit 1
 ensure_secure_dir "$cache_dir/online" 2>/dev/null || true
+ensure_secure_dir "$results_cache_dir" 2>/dev/null || true
+ensure_secure_dir "$profiles_dir" 2>/dev/null || true
+
+# migrate_legacy_config — one-time copy of the upstream wallpaper-engine.json
+# into wallhub.json. The legacy file is left untouched.
+migrate_legacy_config() {
+  [[ ! -e $user_config && -f $legacy_user_config && ! -L $legacy_user_config ]] || return 1
+  jq -e 'type == "object"' "$legacy_user_config" >/dev/null 2>&1 || return 1
+  local tmp
+  tmp=$(mktemp -p "$(dirname "$user_config")" .wallhub-migrate.XXXXXX) || return 1
+  if jq '
+      del(.steamUser, .steamCmd, .workshopDirs, .steamcmd)
+      | .libraryDirs = (if (.libraryDirs | type) == "array" then .libraryDirs else [] end)
+      | .onlineWorkers = (if (.onlineWorkers | type) == "number" then .onlineWorkers else 12 end)
+      | .onlineCacheTtlSeconds = (if (.onlineCacheTtlSeconds | type) == "number" then .onlineCacheTtlSeconds else 86400 end)
+      | .hoverPreviews = (if (.hoverPreviews | type) == "boolean" then .hoverPreviews else true end)
+      | .preferThemeColors = (if (.preferThemeColors | type) == "boolean" then .preferThemeColors else false end)
+      | .hotkeys = (if (.hotkeys | type) == "object" then .hotkeys else {open: "SUPER + SHIFT + W", next: "SUPER + ALT + N"} end)
+      | .github = (if (.github | type) == "object" then .github else {token: "", repos: []} end)
+      | .unsplash = (if (.unsplash | type) == "object" then .unsplash else {apiKey: ""} end)
+      | .pexels = (if (.pexels | type) == "object" then .pexels else {apiKey: ""} end)
+      | .pixabay = (if (.pixabay | type) == "object" then .pixabay else {apiKey: ""} end)
+      | .endpoints = (if (.endpoints | type) == "object" then .endpoints else {} end)
+      | .customEndpoints = (if (.customEndpoints | type) == "array" then .customEndpoints else [] end)
+      | .wallhaven = ((.wallhaven // {}) + {apiKey: (.wallhaven.apiKey // "")})
+      | .schedules = (if (.schedules | type) == "array" then .schedules else [] end)
+    ' "$legacy_user_config" >"$tmp" 2>/dev/null; then
+    chmod 0600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$user_config" || { rm -f "$tmp"; return 1; }
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# ---- config ----
+ensure_config() {
+  mkdir -p "$(dirname "$user_config")" 2>/dev/null || true
+  if [[ ! -f $user_config ]]; then
+    if ! migrate_legacy_config; then
+      if [[ -f $plugin_dir/config.example.json ]]; then
+        cp -f "$plugin_dir/config.example.json" "$user_config"
+      else
+        printf '{"enabled":true,"intervalMinutes":10,"mode":"shuffle","includeImages":true,"includeVideos":true,"transitionMs":420,"imageFit":"crop","monitors":{},"schedules":[],"libraryDirs":[],"onlineWorkers":12}\n' >"$user_config"
+      fi
+    fi
+  fi
+  chmod 0600 "$user_config" 2>/dev/null || true
+}
+ensure_config
 
 atomic_write() {
   local dest="$1" content="$2" dir tmp
@@ -201,18 +255,36 @@ atomic_write() {
 }
 
 # ---- config ----
-ensure_config() {
-  if [[ ! -f $user_config ]]; then
-    if [[ -f $plugin_dir/config.example.json ]]; then
-      mkdir -p "$(dirname "$user_config")"
-      cp -f "$plugin_dir/config.example.json" "$user_config"
-      chmod 0600 "$user_config" 2>/dev/null || true
-    else
-      printf '{"enabled":true,"intervalMinutes":10,"mode":"shuffle","includeImages":true,"includeVideos":true,"transitionMs":420,"imageFit":"crop","monitors":{},"schedules":[]}\n' >"$user_config"
-    fi
-  fi
+# shellcheck disable=SC1091
+[[ -f "$plugin_dir/providers/wallhaven.sh" ]] && source "$plugin_dir/providers/wallhaven.sh"
+# shellcheck disable=SC1091
+[[ -f "$plugin_dir/providers/moewalls.sh" ]] && source "$plugin_dir/providers/moewalls.sh"
+# shellcheck disable=SC1091
+[[ -f "$plugin_dir/providers/github.sh" ]] && source "$plugin_dir/providers/github.sh"
+# shellcheck disable=SC1091
+[[ -f "$plugin_dir/providers/stock.sh" ]] && source "$plugin_dir/providers/stock.sh"
+# shellcheck disable=SC1091
+[[ -f "$plugin_dir/providers/custom.sh" ]] && source "$plugin_dir/providers/custom.sh"
+# shellcheck disable=SC1091
+[[ -f "$plugin_dir/providers/scenes.sh" ]] && source "$plugin_dir/providers/scenes.sh"
+
+# ---- provider endpoints (overridable in Settings) ----
+wh_base() { local v; v=$(cfg '.endpoints.wallhaven' ''); v=${v%/}; printf '%s' "${v:-https://wallhaven.cc}"; }
+moe_base() { local v; v=$(cfg '.endpoints.moewalls' ''); v=${v%/}; printf '%s' "${v:-https://moewalls.com}"; }
+moe_dl_base() { local b; b=$(moe_base); if [[ $b == https://moewalls.com ]]; then printf '%s' "https://go.moewalls.com/download.php?video="; else printf '%s' "${b}/download.php?video="; fi; }
+gh_api_base() { local v; v=$(cfg '.endpoints.githubApi' ''); v=${v%/}; printf '%s' "${v:-https://api.github.com}"; }
+gh_raw_base() { local v; v=$(cfg '.endpoints.githubRaw' ''); v=${v%/}; printf '%s' "${v:-https://raw.githubusercontent.com}"; }
+stock_base() {
+  # stock_base <unsplash|pexels|pixabay> — official API base unless overridden
+  local name="$1" v
+  v=$(cfg ".endpoints.$name" ''); v=${v%/}
+  if [[ -n $v ]]; then printf '%s' "$v"; return 0; fi
+  case "$name" in
+    unsplash) printf '%s' "https://api.unsplash.com" ;;
+    pexels) printf '%s' "https://api.pexels.com" ;;
+    pixabay) printf '%s' "https://pixabay.com" ;;
+  esac
 }
-ensure_config
 
 cfg() {
   # cfg <jq-filter> <default>
@@ -227,6 +299,14 @@ cfg() {
   val=$(jq -r --arg d "$def" "(${filter}) as \$v | if \$v == null then \$d else \$v end" "$user_config" 2>/dev/null) || val=""
   [[ -z $val ]] && printf '%s' "$def" || printf '%s' "$val"
 }
+
+# Provider endpoints + API key are exported so xargs worker shells and the
+# sourced provider scripts see the same values.
+WALLHAVEN_BASE=$(wh_base)
+MOEWALLS_BASE=$(moe_base)
+MOEWALLS_DL_BASE=$(moe_dl_base)
+WALLHAVEN_API_KEY=$(cfg '.wallhaven.apiKey' '')
+export WALLHAVEN_BASE MOEWALLS_BASE MOEWALLS_DL_BASE WALLHAVEN_API_KEY
 
 readonly MIN_VIDEO_BYTES_FLOOR=10485760   # 10 MiB — below this, "max video size" is not a sane setting
 readonly MAX_VIDEO_BYTES_CEILING=4294967296 # 4 GiB — hard ceiling regardless of user config
@@ -301,7 +381,13 @@ validate_wallpaper_path() {
   local allowed3="/usr/share/omarchy/"
   local allowed4="$HOME/.local/share/omarchy/"
   local allowed5="$cache_dir/online/"
-  if [[ $canon != "$allowed1"* && $canon != "$allowed2"* && $canon != "$allowed2c"* \
+  local extra_allowed=0 libdir clib
+  while IFS= read -r libdir; do
+    [[ -n $libdir && $libdir == /* ]] || continue
+    clib=$(readlink -f "$libdir" 2>/dev/null) || continue
+    [[ $clib != "/" && $canon == "$clib/"* ]] && { extra_allowed=1; break; }
+  done < <(jq -r '.libraryDirs[]? | strings' "$user_config" 2>/dev/null)
+  if (( extra_allowed == 0 )) && [[ $canon != "$allowed1"* && $canon != "$allowed2"* && $canon != "$allowed2c"* \
      && $canon != "$allowed3"* && $canon != "$allowed4"* && $canon != "$allowed5"* ]]; then
     return 1
   fi
@@ -312,12 +398,25 @@ validate_wallpaper_path() {
 }
 
 # ---- playlist ----
-build_playlist() {
-  # stdout: one absolute path per line
-  local inc_img inc_vid tdir udir odir
-  inc_img=$(cfg '.includeImages' 'true'); inc_vid=$(cfg '.includeVideos' 'true')
+# library_search_dirs — every folder the local library scans:
+#   * ~/.config/omarchy/backgrounds (all themes + online/ folders)
+#   * the active theme backgrounds dir and its user folder
+#   * user-configured libraryDirs[] (absolute, non-symlink folders)
+library_search_dirs() {
+  local d
+  printf '%s\n' "$HOME/.config/omarchy/backgrounds"
   mapfile -t _dirs < <(theme_dirs)
-  tdir="${_dirs[0]}" udir="${_dirs[1]}" odir="${_dirs[2]}"
+  printf '%s\n' "${_dirs[0]}" "${_dirs[2]}"
+  while IFS= read -r d; do
+    [[ -n $d ]] || continue
+    printf '%s\n' "$d"
+  done < <(jq -r '.libraryDirs[]? | strings' "$user_config" 2>/dev/null)
+}
+
+build_playlist() {
+  # stdout: one absolute path per line (deduped, sorted)
+  local inc_img inc_vid
+  inc_img=$(cfg '.includeImages' 'true'); inc_vid=$(cfg '.includeVideos' 'true')
   local args=()
   if [[ $inc_img == true ]]; then
     args+=( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' )
@@ -327,12 +426,14 @@ build_playlist() {
     args+=( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.mov' -o -iname '*.m4v' )
   fi
   (( ${#args[@]} == 0 )) && return 0
-  local d
-  for d in "$tdir" "$udir" "$odir"; do
-    [[ -L "$d" ]] && continue
-    [[ -d "$d" ]] || continue
-    find -L "$d" -maxdepth 4 -type f \( "${args[@]}" \) -print 2>/dev/null
-  done | sort -u
+  local d seen=""
+  while IFS= read -r d; do
+    [[ -n $d && $d == /* ]] || continue
+    [[ -L $d || ! -d $d ]] && continue
+    [[ $seen == *"|$d|"* ]] && continue
+    seen+="|$d|"
+    find -L "$d" -maxdepth 6 -type f \( "${args[@]}" \) -print 2>/dev/null
+  done < <(library_search_dirs) | sort -u
 }
 
 # ---- playlists ----
@@ -394,9 +495,9 @@ save_config_filtered() {
   local filter="$1"; shift
   local tmp
   tmp=$(mktemp) || return 1
-  if jq "$@" "$filter" "$user_config" >"$tmp" 2>/dev/null; then
+  if jq "$@" "$filter" "$user_config" >"$tmp" 2>/dev/null && jq -e 'type == "object"' "$tmp" >/dev/null 2>&1; then
+    chmod 0600 "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$user_config"
-    chmod 0600 "$user_config" 2>/dev/null || true
   else
     rm -f "$tmp"; return 1
   fi
@@ -547,6 +648,12 @@ refill_queue() {
     current_source_items >"$tmp"
   else
     current_source_items | shuf >"$tmp"
+  fi
+  if [[ $(cfg '.preferThemeColors' 'false') == true && -s $tmp ]]; then
+    local ranked
+    ranked=$(mktemp) || { rm -f "$tmp"; return 1; }
+    rank_paths_by_theme "$tmp" >"$ranked" 2>/dev/null || true
+    [[ -s $ranked ]] && mv -f "$ranked" "$tmp" || rm -f "$ranked"
   fi
   # drop current so we don't repeat immediately
   if [[ -s $current_state ]]; then
@@ -732,10 +839,10 @@ restore_static_background() {
 
 resume_engine() {
   [[ -L "$video_state" || -L "$poster_state" ]] && { rm -f "$video_state" "$poster_state"; return 0; }
-  if [[ -s $scene_state && ! -L $scene_state ]] && declare -F workshop_is_item_dir >/dev/null; then
+  if [[ -s $scene_state && ! -L $scene_state ]] && declare -F scene_is_item_dir >/dev/null; then
     local scene
     scene=$(<"$scene_state")
-    if workshop_is_item_dir "$scene" && lwe_bin >/dev/null 2>&1; then
+    if scene_is_item_dir "$scene" && lwe_bin >/dev/null 2>&1; then
       play_scene_ipc "$scene" && return 0
     fi
     clear_scene_state
@@ -811,13 +918,24 @@ schedules_json() {
 }
 
 schedule_add() {
-  local time="${1:-}" pick="${2:-}"
-  [[ -n $time && -n $pick ]] || { echo "usage: schedule-add <HH:MM> <pick>" >&2; return 1; }
+  # schedule_add <HH:MM> <pick|__next__> [playlist] — a per-playlist schedule
+  # switches the active playlist when it fires; pick=__next__ advances it.
+  local time="${1:-}" pick="${2:-}" playlist="${3:-}"
+  [[ -n $time && -n $pick ]] || { echo "usage: schedule-add <HH:MM> <pick> [playlist]" >&2; return 1; }
   [[ $time =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { echo "time must be HH:MM, 00:00-23:59" >&2; return 1; }
-  # must resolve to something right now — otherwise it's a silently-dead
-  # schedule the user has no way of knowing failed until it doesn't fire.
-  resolve_schedule_pick "$pick" >/dev/null || { echo "pick not found in any theme/backgrounds folder: $pick" >&2; return 1; }
-  save_config_filtered '.schedules = ((.schedules // []) + [{time: $t, pick: $p}])' --arg t "$time" --arg p "$pick" || return 1
+  if [[ -n $playlist ]]; then
+    jq -e --arg n "$playlist" '.playlists[]? | select(.name == $n)' "$user_config" >/dev/null 2>&1 \
+      || { echo "no such playlist: $playlist" >&2; return 1; }
+  fi
+  if [[ $pick != __next__ && $pick != next ]]; then
+    # must resolve to something right now — otherwise it is a silently dead
+    # schedule the user has no way of knowing failed until it never fires.
+    resolve_schedule_pick "$pick" >/dev/null || { echo "pick not found in any theme/backgrounds folder: $pick" >&2; return 1; }
+  elif [[ -z $playlist ]]; then
+    echo "pick __next__ requires a playlist" >&2; return 1
+  fi
+  save_config_filtered '.schedules = ((.schedules // []) + [{time: $t, pick: $p} + (if $pl != "" then {playlist: $pl} else {} end)])' \
+    --arg t "$time" --arg p "$pick" --arg pl "$playlist" || return 1
   schedules_json
 }
 
@@ -911,8 +1029,8 @@ advance_if_due() {
   # slot missed while the machine was off/suspended (or one whose time has
   # since crossed midnight relative to "now") still fires once on resume
   # instead of being silently skipped until the next calendar day.
-  local sched_epoch_today sched_epoch_yesterday
-  while IFS=$'\t' read -r sched_time sched_pick; do
+  local sched_epoch_today sched_epoch_yesterday sched_playlist
+  while IFS=$'\t' read -r sched_time sched_pick sched_playlist; do
     [[ -n $sched_time && -n $sched_pick ]] || continue
     [[ $sched_time =~ ^[0-2][0-9]:[0-5][0-9]$ ]] || continue
     sched_epoch_today=$(date -d "today $sched_time" +%s 2>/dev/null) || continue
@@ -924,13 +1042,27 @@ advance_if_due() {
       sched_epoch=$sched_epoch_yesterday
     fi
     (( last < sched_epoch )) || continue
+    if [[ -n $sched_playlist ]]; then
+      jq -e --arg n "$sched_playlist" '.playlists[]? | select(.name == $n)' "$user_config" >/dev/null 2>&1 || continue
+      if [[ $(active_playlist_name) != "$sched_playlist" ]]; then
+        save_config_filtered '.activePlaylist = $n' --arg n "$sched_playlist" || return 1
+        rm -f "$queue_state"
+      fi
+      if [[ $sched_pick == __next__ || $sched_pick == next ]]; then
+        local sched_next
+        if sched_next=$(pop_queue) && [[ -n $sched_next ]]; then
+          apply_file "$sched_next" && return 0
+        fi
+        return 1
+      fi
+    fi
     local resolved
     if resolved=$(resolve_schedule_pick "$sched_pick"); then
       [[ -s $current_state && $(<"$current_state") == "$resolved" ]] && { printf '%s' "$now" >"$lastchange_state"; return 0; }
       apply_file "$resolved" && return 0
       return 1
     fi
-  done < <(jq -r '.schedules[]? | [.time, .pick] | @tsv' "$user_config" 2>/dev/null)
+  done < <(jq -r '.schedules[]? | [.time, .pick, (.playlist // "")] | @tsv' "$user_config" 2>/dev/null)
   # 2) interval (playlist-specific when one is active)
   interval=$(effective_interval)
   if (( now - last >= interval * 60 )); then
@@ -1079,31 +1211,6 @@ online_search_moewalls() {
   rm -f "$tmp_rows"
 }
 
-online_search_steam() {
-  # Native picker path for Steam Workshop (no per-item detail step: the
-  # search HTML already carries title + thumb per video item).
-  local query="$1" i id title page_url thumb slug stub
-  rm -f "$online_meta"
-  local tmp_rows
-  tmp_rows=$(mktemp) || return 1
-  i=0
-  while IFS=$'\t' read -r id title page_url thumb; do
-    [[ -n $id && -n $page_url && -n $thumb ]] || continue
-    (( i++ )); (( i > ONLINE_PER_PAGE )) && break
-    title=${title//$'\t'/ }
-    slug="stm-$(safe_slug "$id")"
-    stub="$cache_dir/online/${slug}.jpg"
-    if [[ ! -s $stub ]]; then
-      fetch_thumb "$thumb" "$stub" || continue
-    fi
-    printf '%s\t%s\n' "$stub" "$stub" >>"$tmp_rows"
-    printf '%s\tsteam\t%s\t%s\t%s\t\n' "$stub" "$id" "$page_url" "$title" >>"$online_meta"
-  done < <(steam_search "$query" 1)
-  [[ -s $tmp_rows ]] || { rm -f "$tmp_rows"; omarchy-notification-send "No Steam Workshop results" -t 2000; return 1; }
-  open_picker_rows "$tmp_rows" "online"
-  rm -f "$tmp_rows"
-}
-
 # write_attribution_sidecar <downloaded-file> <provider> <source-page-url> <title>
 # Keeps track of where a downloaded wallpaper came from — the artist's
 # original page — next to the file itself, so the Panel can show it (and so
@@ -1165,36 +1272,37 @@ online_apply_stub() {
     unset DOWNLOAD_PROGRESS_LABEL
     finish_download_progress true
     apply_file "$dest"
-  elif [[ $provider == steam ]]; then
-    # Online meta for steam: a=item id, b=page url, c=title.
-    video_title="$c"; total_b=""
-    fname="stm-$(safe_slug "$(basename "$stub" .jpg)")-${RANDOM}.mp4"
+  elif [[ $provider == github ]]; then
+    local gext
+    gext="${a##*.}"; gext="${gext,,}"; [[ $gext =~ ^(jpg|jpeg|png|gif|webp|bmp)$ ]] || gext="jpg"
+    fname="gh-$(safe_slug "$(basename "$stub" ".${gext}")")-${RANDOM}.${gext}"
     dest="$online_dir/$fname"
-    omarchy-notification-send "Checking Steam item…" -t 1500
-    if detail=$(steam_detail "$a" 2>/dev/null); then
-      dtype=$(printf '%s' "$detail" | cut -f4)
-      dsize=$(printf '%s' "$detail" | cut -f3)
-      if [[ -n $dtype && $dtype != Video ]]; then
-        finish_download_progress false "not a video wallpaper"
-        unset DOWNLOAD_PROGRESS_LABEL
-        omarchy-notification-send "Not a video wallpaper (type: $dtype) — scenes need the Wallpaper Engine app" -t 3000
-        return 1
-      fi
-      total_b=$(steam_size_bytes "$dsize" 2>/dev/null) || total_b=""
-    fi
-    omarchy-notification-send "Downloading from Steam…" -t 2500
-    if ! steam_download "$a" "$dest" "$max_bytes" "$total_b"; then
-      finish_download_progress false "download failed"
-      unset DOWNLOAD_PROGRESS_LABEL
+    omarchy-notification-send "Downloading from GitHub…" -t 1500
+    if ! github_download "$a" "$dest" "$max_bytes"; then
+      finish_download_progress false "download failed"; unset DOWNLOAD_PROGRESS_LABEL
       omarchy-notification-send "Download failed" -t 2000; return 1
     fi
-    [[ -n $video_title ]] || video_title="$a"
-    write_attribution_sidecar "$dest" "steam" "$b" "$video_title"
+    write_attribution_sidecar "$dest" "github" "$b" "$c"
+    unset DOWNLOAD_PROGRESS_LABEL
+    finish_download_progress true
+    apply_file "$dest"
+  elif [[ $provider == unsplash || $provider == pexels || $provider == pixabay || $provider == custom ]]; then
+    fname="${provider}-$(safe_slug "$(basename "$stub" .jpg)")-${RANDOM}.jpg"
+    dest="$online_dir/$fname"
+    omarchy-notification-send "Downloading from $provider…" -t 1500
+    if ! direct_download "$a" "$dest" "$max_bytes" "$provider"; then
+      # Some stock URLs deliver non-JPEG formats despite the .jpg name;
+      # direct_download validated the actual MIME type before moving.
+      finish_download_progress false "download failed"; unset DOWNLOAD_PROGRESS_LABEL
+      omarchy-notification-send "Download failed" -t 2000; return 1
+    fi
+    write_attribution_sidecar "$dest" "$provider" "$b" "$c"
     unset DOWNLOAD_PROGRESS_LABEL
     finish_download_progress true
     apply_file "$dest"
   else
     unset DOWNLOAD_PROGRESS_LABEL
+    finish_download_progress false "unsupported provider"
     return 1
   fi
 }
@@ -1256,6 +1364,458 @@ online_clear() {
   printf '%s\n' "$cur"
 }
 
+# ---- online concurrency + persistent results cache ----
+online_workers() {
+  # parallel download/search workers (config .onlineWorkers, 1-32, default 12)
+  local v
+  v=$(cfg '.onlineWorkers' '12')
+  [[ $v =~ ^[0-9]+$ ]] || v=12
+  (( v < 1 )) && v=1
+  (( v > 32 )) && v=32
+  printf '%s' "$v"
+}
+
+results_cache_ttl() {
+  local v
+  v=$(cfg '.onlineCacheTtlSeconds' '86400')
+  [[ $v =~ ^[0-9]+$ ]] || v=86400
+  (( v < 60 )) && v=60
+  (( v > 31536000 )) && v=31536000
+  printf '%s' "$v"
+}
+
+_results_cache_key() {
+  printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-80
+}
+
+save_results_cache() {
+  # save_results_cache <provider> <json-envelope> [query] — keeps the latest
+  # page-1 envelope per provider so the Online view can repaint instantly on
+  # open, query included so the restored view and its search box agree.
+  local provider="$1" json="${2:-}" query="${3:-}" key tmp
+  [[ -n $provider && -n $json ]] || return 0
+  printf '%s' "$json" | jq -e '.items | type == "array"' >/dev/null 2>&1 || return 0
+  ensure_secure_dir "$results_cache_dir" 2>/dev/null || return 0
+  key=$(_results_cache_key "$provider")
+  tmp=$(mktemp -p "$results_cache_dir" .res.XXXXXX) || return 0
+  {
+    printf '{"provider":%s,"query":%s,"savedAt":%s,"result":' \
+      "$(jq -Rn --arg p "$provider" '$p')" "$(jq -Rn --arg q "$query" '$q')" "$(date +%s)"
+    printf '%s' "$json" | head -c 2097152
+    printf '}\n'
+  } >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+  if jq -e '.result | type == "object"' "$tmp" >/dev/null 2>&1; then
+    chmod 0600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$results_cache_dir/$key.json" || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+  return 0
+}
+
+cached_results_json() {
+  # cached_results_json <provider> — last cached page-1 envelope if still
+  # within .onlineCacheTtlSeconds, else "null".
+  local provider="$1" key f saved now ttl
+  [[ -n $provider ]] || { printf 'null\n'; return 0; }
+  key=$(_results_cache_key "$provider")
+  f="$results_cache_dir/$key.json"
+  if [[ -s $f && ! -L $f ]]; then
+    saved=$(jq -r '.savedAt // 0' "$f" 2>/dev/null) || saved=0
+    now=$(date +%s)
+    ttl=$(results_cache_ttl)
+    if [[ $saved =~ ^[0-9]+$ ]] && (( now - saved <= ttl )); then
+      jq -c --arg p "$provider" 'select(.provider == $p) | .result + {cached: true, savedAt: .savedAt, query: (.query // "")}' "$f" 2>/dev/null && return 0
+    fi
+  fi
+  printf 'null\n'
+}
+
+# ---- theme colors ----
+theme_colors_file() {
+  local f name
+  for f in "$HOME/.local/state/omarchy/current/theme/colors.toml"; do
+    [[ -f $f && ! -L $f ]] && { printf '%s' "$f"; return 0; }
+  done
+  name=$(sanitize_theme_name "$(head -c 128 "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null)" 2>/dev/null) || name=""
+  if [[ -n $name && -f "$HOME/.config/omarchy/themes/$name/colors.toml" ]]; then
+    printf '%s' "$HOME/.config/omarchy/themes/$name/colors.toml"; return 0
+  fi
+  return 1
+}
+
+theme_colors_json() {
+  # JSON array of lowercase 6-digit hex colors from the active theme's
+  # colors.toml, accent first. Empty array when no theme palette is found.
+  local f
+  f=$(theme_colors_file 2>/dev/null) || { printf '[]\n'; return 0; }
+  awk -F'"' '
+    /^[[:space:]]*#/ { next }
+    /^[[:space:]]*(accent|foreground|bright_foreground|selection|blue|cyan|green|yellow|red|magenta)[[:space:]]*=/ {
+      h = tolower($2); if (h ~ /^#[0-9a-f]{6}$/ && !seen[h]++) print substr(h, 2)
+    }' "$f" 2>/dev/null | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || printf '[]\n'
+}
+
+color_distance() {
+  # squared RGB distance between two RRGGBB hex strings (0..195075)
+  local h1="${1//#/}" h2="${2//#/}" r1 g1 b1 r2 g2 b2 dr dg db
+  [[ $h1 =~ ^[0-9a-fA-F]{6}$ && $h2 =~ ^[0-9a-fA-F]{6}$ ]] || { printf '999999'; return 0; }
+  r1=$((16#${h1:0:2})); g1=$((16#${h1:2:2})); b1=$((16#${h1:4:2}))
+  r2=$((16#${h2:0:2})); g2=$((16#${h2:2:2})); b2=$((16#${h2:4:2}))
+  dr=$((r1-r2)); dg=$((g1-g2)); db=$((b1-b2))
+  printf '%d' $((dr*dr + dg*dg + db*db))
+}
+
+color_cache_trim() {
+  local n
+  [[ -f $color_cache ]] || return 0
+  n=$(wc -l <"$color_cache" 2>/dev/null || echo 0)
+  if (( n > 4000 )); then
+    tail -n 2000 "$color_cache" >"$color_cache.tmp" 2>/dev/null && mv -f "$color_cache.tmp" "$color_cache" || rm -f "$color_cache.tmp"
+  fi
+}
+
+media_dominant_hex() {
+  # media_dominant_hex <file> — average RGB as 6 lowercase hex digits, cached
+  # by path+size+mtime. ImageMagick first (magick or convert), ffmpeg fallback.
+  local file="$1" sig hash hex tool
+  [[ -f $file ]] || return 1
+  sig=$(stat -Lc '%s:%Y' "$file" 2>/dev/null) || return 1
+  hash=$(printf 'color-v1:%s:%s' "$file" "$sig" | md5sum); hash="${hash%% *}"
+  if [[ -s $color_cache && ! -L $color_cache ]]; then
+    hex=$(awk -F '\t' -v k "$hash" '$1 == k { print $2; exit }' "$color_cache" 2>/dev/null)
+    [[ $hex =~ ^[0-9a-f]{6}$ ]] && { printf '%s' "$hex"; return 0; }
+  fi
+  tool=""
+  if command -v magick >/dev/null 2>&1; then tool="magick"
+  elif command -v convert >/dev/null 2>&1; then tool="convert"; fi
+  if [[ -n $tool ]]; then
+    hex=$(timeout 8 "$tool" "${file}[0]" -resize '1x1!' -depth 8 rgb:- 2>/dev/null | od -An -tx1 -N3 | tr -d ' \n')
+  fi
+  if [[ ! $hex =~ ^[0-9a-f]{6}$ ]] && command -v ffmpeg >/dev/null 2>&1; then
+    hex=$(timeout 10 ffmpeg -nostdin -hide_banner -loglevel error -threads 1 -i "$file" -frames:v 1 -vf 'scale=1:1' -f rawvideo -pix_fmt rgb24 - 2>/dev/null | od -An -tx1 -N3 | tr -d ' \n')
+    [[ $hex =~ ^[0-9a-f]{6}$ ]] || hex=$(timeout 10 ffmpeg -nostdin -hide_banner -loglevel error -threads 1 -ss 1 -i "$file" -frames:v 1 -vf 'scale=1:1' -f rawvideo -pix_fmt rgb24 - 2>/dev/null | od -An -tx1 -N3 | tr -d ' \n')
+  fi
+  [[ $hex =~ ^[0-9a-f]{6}$ ]] || return 1
+  hex=${hex,,}
+  printf '%s' "$hex"
+  ensure_secure_dir "$cache_dir" 2>/dev/null || return 0
+  [[ -L $color_cache ]] && rm -f "$color_cache"
+  {
+    flock 7
+    printf '%s\t%s\n' "$hash" "$hex" >>"$color_cache"
+    color_cache_trim
+  } 7>"$color_cache.lock" 2>/dev/null || true
+  return 0
+}
+
+color_distance_for_file() {
+  # color_distance_for_file <path> — prints "path\t<dist>\t<hex>" against
+  # $THEME_COLORS_LIST (space-separated RRGGBB palette).
+  local path="$1" hex tc d min=999999
+  [[ -f $path ]] || return 0
+  hex=$(media_dominant_hex "$path" 2>/dev/null) || return 0
+  for tc in ${THEME_COLORS_LIST:-}; do
+    d=$(color_distance "$hex" "$tc")
+    (( d < min )) && min=$d
+  done
+  printf '%s\t%s\t%s\n' "$path" "$min" "$hex"
+}
+
+color_palette_list() {
+  theme_colors_json | jq -r '.[]' 2>/dev/null | tr '\n' ' '
+}
+
+# color_distance_map <paths_file> — parallel (workers from .onlineWorkers)
+# mapping path \t distance for every media file with a readable color.
+color_distance_map() {
+  local src="$1" pal
+  pal=$(color_palette_list)
+  [[ -n ${pal// /} ]] || return 0
+  export color_cache cache_dir THEME_COLORS_LIST="$pal"
+  export -f media_dominant_hex color_distance color_distance_for_file ensure_secure_dir color_cache_trim
+  xargs -d '\n' -r -n 1 -P "$(online_workers)" bash -c 'color_distance_for_file "$1"' _ <"$src" 2>/dev/null || true
+}
+
+# rank_paths_by_theme <paths_file> — paths ordered by theme-color distance
+# (closest first); files whose color cannot be read go last.
+rank_paths_by_theme() {
+  local src="$1" lines
+  lines=$(color_distance_map "$src") || true
+  awk -F '\t' 'NR==FNR { d[$1] = $2; next } { print }' /dev/null /dev/null 2>/dev/null || true
+  {
+    printf '%s\n' "$lines" | awk -F '\t' 'NF >= 2 { printf "%08d\t%s\n", $2, $1 }' | sort -n -k1,1 | cut -f2-
+    awk -F '\t' 'NR==FNR { seen[$1] = 1; next } !($0 in seen)' <(printf '%s\n' "$lines") "$src"
+  } | awk 'NF && !seen[$0]++'
+}
+
+# ---- profiles (named full-config snapshots) ----
+profile_name_valid() {
+  local n="${1:-}"
+  [[ -n $n && ${#n} -le 64 ]] || return 1
+  [[ $n =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]*$ ]]
+}
+
+profile_file() {
+  local n="$1" slug
+  profile_name_valid "$n" || return 1
+  if [[ $n == Default ]]; then printf '%s' "__default__"; return 0; fi
+  slug=$(printf '%s' "$n" | tr -c 'A-Za-z0-9_-' '-' | sed -E 's/-+$//' | cut -c1-56)
+  [[ -n $slug ]] || return 1
+  printf '%s/%s.json' "$profiles_dir" "$slug"
+}
+
+default_config_json() {
+  if [[ -f $plugin_dir/config.example.json ]]; then cat "$plugin_dir/config.example.json"
+  else printf '{"enabled":true,"intervalMinutes":10,"mode":"shuffle","includeImages":true,"includeVideos":true,"transitionMs":420,"imageFit":"crop","monitors":{},"schedules":[],"favorites":[],"playlists":[],"activePlaylist":null,"libraryDirs":[],"onlineWorkers":12}\n'
+  fi
+}
+
+profiles_list_json() {
+  local active="" f
+  [[ -s $active_profile_state ]] && active=$(<"$active_profile_state")
+  {
+    jq -n --arg active "$active" --slurpfile base <(default_config_json) \
+      '{name: "Default", active: ($active == "Default" or $active == ""), savedAt: null, builtin: true}'
+    if [[ -d $profiles_dir ]]; then
+      while IFS= read -r f; do
+        [[ -n $f && -f $f && ! -L $f ]] || continue
+        jq -c --arg f "$f" 'select(type == "object") | (.__profileName // .name // "") as $n | select(($n | type) == "string" and ($n | length) > 0) | {name: $n, savedAt: (.__savedAt // .savedAt // null), builtin: false}' "$f" 2>/dev/null || true
+      done < <(find "$profiles_dir" -maxdepth 1 -type f -name '*.json' -print 2>/dev/null | sort)
+    fi
+  } | jq -s --arg active "$active" 'unique_by(.name) | map(. + {active: (.name == $active)}) | sort_by((if .builtin then 0 else 1 end), (.name | ascii_downcase))'
+}
+
+profile_save() {
+  local name="${1:-}" f tmp
+  profile_name_valid "$name" || { echo "profile name must be 1-64 chars of letters, digits, space, . _ -" >&2; return 1; }
+  [[ $name != Default ]] || { echo "Default is built-in; save under another name" >&2; return 1; }
+  ensure_secure_dir "$profiles_dir" || return 1
+  f=$(profile_file "$name") || return 1
+  tmp=$(mktemp -p "$profiles_dir" .profile.XXXXXX) || return 1
+  jq --arg n "$name" --argjson ts "$(date +%s)" '. + {__profileName: $n, __savedAt: $ts}' "$user_config" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  chmod 0600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+  printf '%s' "$name" >"$active_profile_state" 2>/dev/null || true
+  profiles_list_json
+}
+
+profile_load() {
+  local name="${1:-}" f tmp
+  profile_name_valid "$name" || { echo "unknown profile: $name" >&2; return 1; }
+  tmp=$(mktemp) || return 1
+  if [[ $name == Default ]]; then
+    default_config_json | jq 'del(.__profileName, .__savedAt)' >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  else
+    f=$(profile_file "$name") || return 1
+    [[ -s $f && ! -L $f ]] || { echo "no such profile: $name" >&2; rm -f "$tmp"; return 1; }
+    jq 'del(.__profileName, .__savedAt)' "$f" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  fi
+  chmod 0600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$user_config" || { rm -f "$tmp"; return 1; }
+  printf '%s' "$name" >"$active_profile_state" 2>/dev/null || true
+  rm -f "$queue_state" "$video_state" "$poster_state"
+  config_get_json
+}
+
+profile_rename() {
+  local old="${1:-}" new="${2:-}" f oldf
+  profile_name_valid "$old" && profile_name_valid "$new" || { echo "invalid profile name" >&2; return 1; }
+  [[ $old != Default && $new != Default ]] || { echo "Default cannot be renamed" >&2; return 1; }
+  f=$(profile_file "$old") || return 1
+  [[ -s $f && ! -L $f ]] || { echo "no such profile: $old" >&2; return 1; }
+  oldf=$(profile_file "$new") || return 1
+  [[ ! -e $oldf ]] || { echo "profile already exists: $new" >&2; return 1; }
+  local tmp
+  tmp=$(mktemp -p "$profiles_dir" .profile.XXXXXX) || return 1
+  if jq --arg n "$new" --argjson ts "$(date +%s)" '.__profileName = $n | .__savedAt = $ts' "$f" >"$tmp" 2>/dev/null; then
+    chmod 0600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$oldf" || { rm -f "$tmp"; return 1; }
+    rm -f "$f"
+  else
+    rm -f "$tmp"; return 1
+  fi
+  if [[ -s $active_profile_state && $(<"$active_profile_state") == "$old" ]]; then printf '%s' "$new" >"$active_profile_state"; fi
+  profiles_list_json
+}
+
+profile_duplicate() {
+  # profile_duplicate <source> <new> — copy Default or a saved profile to a
+  # new saved profile without touching the active configuration.
+  local src="${1:-}" new="${2:-}" sf nf tmp
+  profile_name_valid "$src" && profile_name_valid "$new" || { echo "invalid profile name" >&2; return 1; }
+  [[ $new != Default ]] || { echo "Default is built-in; choose another name" >&2; return 1; }
+  ensure_secure_dir "$profiles_dir" || return 1
+  if [[ $src == Default ]]; then
+    sf=""
+  else
+    sf=$(profile_file "$src") || return 1
+    [[ -s $sf && ! -L $sf ]] || { echo "no such profile: $src" >&2; return 1; }
+  fi
+  nf=$(profile_file "$new") || return 1
+  [[ ! -e $nf ]] || { echo "profile already exists: $new" >&2; return 1; }
+  tmp=$(mktemp -p "$profiles_dir" .profile.XXXXXX) || return 1
+  if [[ -z $sf ]]; then
+    jq --arg n "$new" --argjson ts "$(date +%s)" '. + {__profileName: $n, __savedAt: $ts}' <(default_config_json) >"$tmp" 2>/dev/null
+  else
+    jq --arg n "$new" --argjson ts "$(date +%s)" 'del(.__profileName, .__savedAt) + {__profileName: $n, __savedAt: $ts}' "$sf" >"$tmp" 2>/dev/null
+  fi || { rm -f "$tmp"; return 1; }
+  chmod 0600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$nf" || { rm -f "$tmp"; return 1; }
+  profiles_list_json
+}
+
+profile_delete() {
+  local name="${1:-}" f
+  profile_name_valid "$name" || { echo "invalid profile name" >&2; return 1; }
+  [[ $name != Default ]] || { echo "Default cannot be deleted" >&2; return 1; }
+  f=$(profile_file "$name") || return 1
+  [[ -f $f && ! -L $f ]] || { echo "no such profile: $name" >&2; return 1; }
+  rm -f "$f"
+  if [[ -s $active_profile_state && $(<"$active_profile_state") == "$name" ]]; then : >"$active_profile_state"; fi
+  profiles_list_json
+}
+
+# ---- collection export ----
+export_collection() {
+  # export_collection <md|json> — list every library wallpaper with title,
+  # kind, favorite flag and source attribution. Runs build_playlist fresh.
+  local fmt="${1:-json}" list tmp_md tmp_out
+  list=$(build_playlist 2>/dev/null | sort || true)
+  local -a items=()
+  local f title kind fav attr provider
+  while IFS= read -r f; do
+    [[ -n $f && -f $f ]] || continue
+    title=$(basename "$f" | sed 's/\.[^.]*$//; s/[-_][-_]*/ /g')
+    if is_video "$f"; then kind="video"; else kind="image"; fi
+    fav=$(jq -r --arg f "$f" 'if ((.favorites // []) | index($f)) != null then true else false end' "$user_config" 2>/dev/null) || fav=false
+    provider="local"
+    if [[ -s "${f}.attribution.json" && ! -L "${f}.attribution.json" ]]; then
+      provider=$(jq -r '.provider // "local"' "${f}.attribution.json" 2>/dev/null) || provider="local"
+    fi
+    items+=("$(jq -cn --arg path "$f" --arg title "$title" --arg kind "$kind" --arg provider "$provider" --argjson favorite "$fav" \
+      '{path:$path, title:$title, kind:$kind, favorite:$favorite, source:$provider}')")
+  done <<<"$list"
+  if [[ ${#items[@]} -eq 0 ]]; then items=(''); fi
+  tmp_md=$(printf '%s\n' "${items[@]}" | jq -s --arg gen "$(date -Iseconds 2>/dev/null || date)" '{generatedAt: $gen, total: (map(select(type == "object")) | length), items: map(select(type == "object"))}')
+  tmp_out="$tmp_md"
+  if [[ $fmt == md ]]; then
+    tmp_out=$(printf '%s\n' "$tmp_md" | jq -r '
+      "# WallHub collection",
+      "",
+      "Exported \(.generatedAt) — \(.total) wallpaper(s).",
+      "",
+      (.items[] | "- \(if .favorite then "★ " else "" end)**\(.title)** — \(.kind), \(.source) (`\(.path)`)")')
+  fi
+  printf '%s\n' "$tmp_out"
+}
+
+# resolve_user_path <path> — expands a leading ~/ to $HOME and insists on
+# a normalized absolute path without newlines or dot-dot segments.
+resolve_user_path() {
+  local p="${1:-}"
+  [[ -n $p && $p != *$'\n'* && $p != *$'\r'* ]] || return 1
+  if [[ $p == "~" || $p == "~/"* ]]; then p="$HOME${p#\~}"; fi
+  p="${p%/}"; [[ -n $p ]] || p="/"
+  [[ $p == /* && "/$p/" != *"/../"* && "/$p/" != *"/./"* ]] || return 1
+  printf '%s' "$p"
+}
+
+# config_export_file <path> — writes the full active config as pretty JSON.
+config_export_file() {
+  local p tmp
+  p=$(resolve_user_path "${1:-}") || { echo "export path must be an absolute path (or ~/...)" >&2; return 1; }
+  tmp=$(mktemp) || return 1
+  if ! jq '.' "$user_config" >"$tmp" 2>/dev/null; then rm -f "$tmp"; echo "could not read config" >&2; return 1; fi
+  if ! atomic_write "$p" "$(cat "$tmp")"; then rm -f "$tmp"; echo "could not write: $p" >&2; return 1; fi
+  rm -f "$tmp"
+  jq -n --arg p "$p" '{exported: true, path: $p}'
+}
+
+# config_import_file <path> — validates a backup JSON object and replaces
+# the active config with it, filling any missing keys from the defaults.
+config_import_file() {
+  local p tmp
+  p=$(resolve_user_path "${1:-}") || { echo "import path must be an absolute path (or ~/...)" >&2; return 1; }
+  [[ -f $p && ! -L $p && -r $p ]] || { echo "import file not found: $p" >&2; return 1; }
+  tmp=$(mktemp) || return 1
+  if ! jq -e 'type == "object"' "$p" >/dev/null 2>&1; then rm -f "$tmp"; echo "import file must be a JSON object" >&2; return 1; fi
+  if ! jq -s '.[0] as $d | .[1] as $i | $d * ($i | with_entries(select(.key as $k | $d | has($k)))) | del(.steamUser, .steamCmd, .workshopDirs, .steamcmd)' \
+      <(default_config_json) "$p" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"; echo "could not import: $p" >&2; return 1
+  fi
+  if ! jq -e 'type == "object"' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; echo "imported config is invalid" >&2; return 1; fi
+  chmod 0600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$user_config" || { rm -f "$tmp"; return 1; }
+  rm -f "$queue_state" "$video_state" "$poster_state"
+  config_get_json
+}
+
+# config_reset_section <all|library|rotation|monitors|playback|online|schedules|scenes|advanced>
+# Restores default values for one settings section, or everything for all.
+config_reset_section() {
+  local section="${1:-}" tmp
+  tmp=$(mktemp) || return 1
+  if [[ $section == all ]]; then
+    default_config_json | jq '.' >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  else
+    local keys
+    case "$section" in
+      library) keys='["libraryDirs","includeImages","includeVideos","maxVideoBytes","hoverPreviews","preferThemeColors"]' ;;
+      rotation) keys='["enabled","intervalMinutes","mode","transitionMs"]' ;;
+      monitors) keys='["monitors","imageFit"]' ;;
+      playback) keys='["pauseOnBattery","pauseWhenIdle","idlePauseSeconds","muteVideos","pauseOnFullscreen","fullscreenIgnore"]' ;;
+      online) keys='["onlineWorkers","onlineCacheTtlSeconds","onlineCacheMaxBytes","wallhaven","github","unsplash","pexels","pixabay","endpoints","customEndpoints"]' ;;
+      schedules) keys='["schedules"]' ;;
+      scenes) keys='["sceneFps","lweBinary","lweAssetsDir","sceneProperties"]' ;;
+      advanced) keys='["hotkeys"]' ;;
+      *) rm -f "$tmp"; echo "unknown settings section: $section" >&2; return 1 ;;
+    esac
+    if ! jq -s --argjson keys "$keys" '.[0] as $d | .[1] as $c | reduce $keys[] as $k ($c; .[$k] = $d[$k])' <(default_config_json) "$user_config" >"$tmp" 2>/dev/null; then
+      rm -f "$tmp"; return 1
+    fi
+  fi
+  if ! jq -e 'type == "object"' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; echo "reset produced invalid config" >&2; return 1; fi
+  chmod 0600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$user_config" || { rm -f "$tmp"; return 1; }
+  rm -f "$queue_state" "$video_state" "$poster_state"
+  config_get_json
+}
+
+# ---- hotkeys (bindings.lua) ----
+hotkey_combo_valid() {
+  local combo="${1:-}"
+  [[ -n $combo && ${#combo} -le 64 && $combo =~ ^(SUPER|ALT|CTRL|SHIFT)([[:space:]]*\+[[:space:]]*(SUPER|ALT|CTRL|SHIFT|[A-Z0-9]|F[0-9]{1,2}|SPACE|TAB|RETURN|ESCAPE|PERIOD|COMMA|MINUS)){1,4}$ ]]
+}
+
+hotkey_set() {
+  # hotkey_set <open|next> <combo> — updates .hotkeys.<key> and rewrites the
+  # matching binding's key combo in ~/.config/hypr/bindings.lua.
+  local key="${1:-}" combo="${2:-}" pat tmp updated=false f="$hotkeys_file"
+  case "$key" in open|next) ;; *) echo "usage: hotkey-set open|next <combo>" >&2; return 1 ;; esac
+  hotkey_combo_valid "$combo" || { echo "invalid key combo (e.g. SUPER + SHIFT + W)" >&2; return 1; }
+  combo=$(printf '%s' "$combo" | sed -E 's/[[:space:]]*\+[[:space:]]*/ + /g; s/[[:space:]]+/ /g')
+  save_config_filtered '.hotkeys = ((.hotkeys // {}) + {($k): $v}) | .hotkeys.open = (.hotkeys.open // "SUPER + SHIFT + W") | .hotkeys.next = (.hotkeys.next // "SUPER + ALT + N")' --arg k "$key" --arg v "$combo" || return 1
+  if [[ -f $f && ! -L $f ]]; then
+    if [[ $key == open ]]; then
+      pat='io\.github\.pansiluchethiya\.wallhub'
+    else
+      pat='wallpaper-engine\.sh[[:space:]]+next'
+    fi
+    if grep -qE "$pat" "$f" 2>/dev/null; then
+      tmp=$(mktemp -p "$(dirname "$f")" .bindings.XXXXXX) || return 1
+      awk -v pat="$pat" -v combo="$combo" '
+        $0 ~ pat && !done && match($0, /"[^"]*"/) {
+          $0 = substr($0, 1, RSTART - 1) "\"" combo "\"" substr($0, RSTART + RLENGTH); done = 1
+        }
+        { print }
+      ' "$f" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+      if [[ -s $tmp ]]; then mv -f "$tmp" "$f" && updated=true; else rm -f "$tmp"; fi
+    fi
+  fi
+  jq -n --arg k "$key" --arg v "$combo" --argjson u "$updated" '{key:$k, combo:$v, bindingsUpdated:$u}'
+}
+
 # ---- panel backend (JSON for Panel.qml) ----
 grid_local_json() {
   local limit="${1:-120}" source="${2:-}" tmp cur list_tmp workers total_count
@@ -1264,7 +1824,7 @@ grid_local_json() {
   trap "rm -f '$tmp'" RETURN
   export cache_dir stock_thumbnail_dir MAX_VIDEO_BYTES MIN_VIDEO_BYTES_FLOOR MAX_VIDEO_BYTES_CEILING user_config
   export -f is_video is_image thumbnail_for_video picker_thumbnail_for_image prewarm_media ensure_secure_dir cfg effective_max_video_bytes
-  workers=$(nproc 2>/dev/null || echo 4); (( workers > 6 )) && workers=6; (( workers < 1 )) && workers=1
+  workers=$(online_workers)
   if [[ $source == __favorites__ ]]; then
     list_tmp=$(mktemp) || return 1
     jq -r '.favorites[]?' "$user_config" 2>/dev/null \
@@ -1310,10 +1870,20 @@ grid_local_json() {
   done <"$tmp" >"$attrs_tmp"
   attrs_json=$(jq -s 'map({(.key): .value}) | add // {}' "$attrs_tmp" 2>/dev/null) || attrs_json='{}'
   rm -f "$attrs_tmp"
-  local favs_json
+  local favs_json prefer_theme=false cmap_json='{}' cpaths ctmp
   favs_json=$(jq -c '.favorites // []' "$user_config" 2>/dev/null) || favs_json='[]'
   cur=""; [[ -s $current_state ]] && cur=$(<"$current_state")
-  jq -R -s --arg cur "$cur" --argjson attrs "$attrs_json" --argjson favs "$favs_json" '
+  [[ $(cfg '.preferThemeColors' 'false') == true ]] && prefer_theme=true
+  if [[ $prefer_theme == true && -s $tmp ]]; then
+    cpaths=$(mktemp) || cpaths=""
+    if [[ -n $cpaths ]]; then
+      cut -f1 "$tmp" >"$cpaths"
+      cmap_json=$(color_distance_map "$cpaths" | jq -Rn '[inputs | split("\t") | select(length >= 3) | {key: .[0], value: (.[1] | tonumber)}] | from_entries' 2>/dev/null) || cmap_json='{}'
+      rm -f "$cpaths"
+    fi
+  fi
+  jq -R -s --arg cur "$cur" --argjson attrs "$attrs_json" --argjson favs "$favs_json" \
+    --argjson cmap "$cmap_json" --argjson prefer "$prefer_theme" '
     [split("\n")[] | select(length > 0) | split("\t")
      | select(length >= 2)
      | (.[0] | split("/") | last | sub("\\.[^./]+$"; "") | gsub("[-_]+"; " ")) as $t
@@ -1323,7 +1893,9 @@ grid_local_json() {
         kind: (if .[0] | test("\\.(mp4|mkv|webm|mov|m4v)$"; "i") then "video" else "image" end),
         current: (.[0] == $cur),
         attribution: ($attrs[.[0]] // null),
-        favorite: ((.[0] as $k | $favs | index($k)) != null)}]' "$tmp"
+        favorite: ((.[0] as $k | $favs | index($k)) != null),
+        themeDistance: ($cmap[.[0]] // null)}]
+    | (if $prefer then sort_by(if .themeDistance == null then 999999 else .themeDistance end) else . end)' "$tmp"
 }
 
 # fetch_thumb <url> <dest> — single thumbnail download with a short timeout,
@@ -1463,7 +2035,7 @@ emit_search_envelope() {
 # rank_moe_rows <query> <rows_tsv> <items_json_out> — ranks grid-search
 # video rows (stub \t kind \t page \t title \t id \t preview) by
 # query-word overlap in the title so exact matches float up, and emits the
-# panel items JSON. Shared by MoeWalls and Steam. Pure jq transform,
+# panel items JSON. Pure jq transform,
 # offline-testable.
 # A bug here silently empties every online video page (2026-09-21: the
 # preview lookup indexed the already-built object instead of the row array
@@ -1555,7 +2127,7 @@ grid_search_json() {
     done <"$sliced_tmp"
     rm -f "$sliced_tmp"
     if [[ -s $dl_tmp ]]; then
-      workers=$(nproc 2>/dev/null || echo 4); (( workers > 6 )) && workers=6; (( workers < 1 )) && workers=1
+      workers=$(online_workers)
       export -f fetch_thumb fetch_thumb_line
       timeout 60 xargs -a "$dl_tmp" -d '\n' -r -n 1 -P "$workers" bash -c 'fetch_thumb_line "$1"' _ 2>/dev/null || true
     fi
@@ -1591,13 +2163,13 @@ grid_search_json() {
       rm -f "$numbered_tmp"
       printf '[]\n' >"$items_tmp"
       trap - TERM INT
-      emit_search_envelope "$items_tmp" "$page_num" "$cap" "$total" || printf '[]\n'
+      local _env; _env=$(emit_search_envelope "$items_tmp" "$page_num" "$cap" "$total" 2>/dev/null || printf '[]\n'); (( page_num == 1 )) && save_results_cache "$provider" "$_env" "$query" >/dev/null 2>&1; printf '%s\n' "$_env"
       return 0
     fi
     # Detail pages (one HTTP fetch per result — the slow part) resolve in
     # parallel into indexed files, preserving result order for ranking.
     det_tmp=$(mktemp -d) || { rm -f "$numbered_tmp"; trap - TERM INT; return 1; }
-    workers=$(nproc 2>/dev/null || echo 4); (( workers > 6 )) && workers=6; (( workers < 1 )) && workers=1
+    workers=$(online_workers)
     export MOEWALLS_BASE MOEWALLS_DL_BASE
     export MOE_DET_TMP="$det_tmp"
     export cache_dir MOE_DETAIL_TTL
@@ -1661,73 +2233,134 @@ grid_search_json() {
     done <"$done_tmp"
     rm -f "$done_tmp"
     rm -rf "$det_tmp"
-  elif [[ $provider == steam ]]; then
-    # No per-item detail step: the search HTML already carries title +
-    # thumb per video item (Video type pre-filtered server-side). UI pages
-    # window the fixed 30-row site pages, like Wallhaven's API pages.
-    local id title page_url thumb slug stub
-    local site_tmp numbered_tmp dl_tmp done_tmp workers idx k1 k2 abs_s abs_e rel_s stm_ok
-    read -r k1 k2 abs_s abs_e < <(wh_api_pages "$page_num" "$cap" "$STEAM_PAGE_SIZE")
-    site_tmp=$(mktemp) || { trap - TERM INT; return 1; }
-    numbered_tmp=$(mktemp) || { rm -f "$site_tmp"; trap - TERM INT; return 1; }
-    stm_ok=1
-    if ! steam_search "$query" "$k1" >"$site_tmp" 2>/dev/null; then stm_ok=0; fi
-    if (( k2 != k1 )); then
-      steam_search "$query" "$k2" >>"$site_tmp" 2>/dev/null || true
-    fi
-    if (( stm_ok == 0 )); then
-      rm -f "$site_tmp" "$numbered_tmp"
-      trap - TERM INT; return 1
-    fi
-    # Slice ranks [abs_s..abs_e] out of the concatenated site TSV (relative
-    # to the first fetched site page), then number for rows/meta.
-    rel_s=$(( abs_s - (k1-1)*STEAM_PAGE_SIZE ))
-    idx=0
-    slice_lines "$rel_s" "$cap" <"$site_tmp" \
-    | while IFS=$'\t' read -r id title page_url thumb; do
-        [[ -n $id && -n $page_url && -n $thumb ]] || continue
-        (( idx++ )) || true
-        title=${title//$'\t'/ }
-        printf '%s\t%s\t%s\t%s\t%s\n' "$idx" "$id" "$title" "$page_url" "$thumb"
-      done >"$numbered_tmp"
-    rm -f "$site_tmp"
-    if [[ ! -s $numbered_tmp ]]; then
-      # Valid response, zero matches → empty page (rc 0), same contract.
-      rm -f "$numbered_tmp"
+  elif [[ $provider == github ]]; then
+    local rel repo gbranch gpath gsize slug stub raw blob title gtotal ext
+    local gh_slice gh_done gh_dl
+    gh_slice=$(mktemp) || { trap - TERM INT; return 1; }
+    gh_done=$(mktemp) || { rm -f "$gh_slice"; trap - TERM INT; return 1; }
+    gh_dl=$(mktemp) || { rm -f "$gh_slice" "$gh_done"; trap - TERM INT; return 1; }
+    local gh_all
+    gh_all=$(mktemp) || { rm -f "$gh_slice" "$gh_done" "$gh_dl"; trap - TERM INT; return 1; }
+    github_scan_rows "$query" >"$gh_all" 2>/dev/null || true
+    gtotal=$(wc -l <"$gh_all" | tr -d ' ')
+    slice_lines "$(( (page_num-1)*cap + 1 ))" "$cap" <"$gh_all" >"$gh_slice"
+    rm -f "$gh_all"
+    if [[ ! -s $gh_slice ]]; then
+      rm -f "$gh_slice" "$gh_done" "$gh_dl"
       printf '[]\n' >"$items_tmp"
+      total=$gtotal
+      local _env; _env=$(emit_search_envelope "$items_tmp" "$page_num" "$cap" "$total" 2>/dev/null || printf '[]\n'); (( page_num == 1 )) && save_results_cache "$provider" "$_env" "$query" >/dev/null 2>&1; printf '%s\n' "$_env"
       trap - TERM INT
-      emit_search_envelope "$items_tmp" "$page_num" "$cap" "$total" || printf '[]\n'
       return 0
     fi
-    dl_tmp=$(mktemp) || { rm -f "$numbered_tmp"; trap - TERM INT; return 1; }
-    done_tmp=$(mktemp) || { rm -f "$numbered_tmp" "$dl_tmp"; trap - TERM INT; return 1; }
-    workers=$(nproc 2>/dev/null || echo 4); (( workers > 6 )) && workers=6; (( workers < 1 )) && workers=1
-    export -f fetch_thumb fetch_thumb_line
-    while IFS=$'\t' read -r idx id title page_url thumb; do
-      # Query-independent thumb name (stm-<id>.jpg): same cache rationale.
-      slug="stm-$(safe_slug "$id")"
-      stub="$cache_dir/online/${slug}.jpg"
-      if [[ ! -s $stub ]]; then
-        printf '%s\t%s\n' "$thumb" "$stub" >>"$dl_tmp"
-      fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$stub" "$page_url" "$title" "$id" "" >>"$done_tmp"
-    done <"$numbered_tmp"
-    rm -f "$numbered_tmp"
-    if [[ -s $dl_tmp ]]; then
-      timeout 60 xargs -a "$dl_tmp" -d '\n' -r -n 1 -P "$workers" bash -c 'fetch_thumb_line "$1"' _ 2>/dev/null || true
+    : >"$gh_done"
+    while IFS=$'\t' read -r rel repo gbranch gpath gsize; do
+      [[ -n $rel && -n $gpath ]] || continue
+      slug="gh-$(printf '%s' "$repo:$gbranch:$gpath" | md5sum | cut -d' ' -f1)"
+      ext="${gpath##*.}"; ext="${ext,,}"; [[ $ext =~ ^(jpg|jpeg|png|gif|webp|bmp)$ ]] || ext="jpg"
+      stub="$cache_dir/online/${slug}.${ext}"
+      raw=$(github_raw_url "$repo" "$gbranch" "$gpath")
+      blob=$(github_blob_url "$repo" "$gbranch" "$gpath")
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$slug" "$repo" "$gbranch" "$gpath" "$stub" "$raw" "$blob" >>"$gh_done"
+      [[ -s $stub ]] || printf '%s\t%s\n' "$raw" "$stub" >>"$gh_dl"
+    done <"$gh_slice"
+    rm -f "$gh_slice"
+    if [[ -s $gh_dl ]]; then
+      workers=$(online_workers)
+      export -f fetch_thumb fetch_thumb_line
+      timeout 90 xargs -a "$gh_dl" -d '\n' -r -n 1 -P "$workers" bash -c 'fetch_thumb_line "$1"' _ 2>/dev/null || true
     fi
-    rm -f "$dl_tmp"
-    while IFS=$'\t' read -r idx stub page_url title id token preview; do
+    rm -f "$gh_dl"
+    while IFS=$'\t' read -r slug repo gbranch gpath stub raw blob; do
       [[ -s $stub ]] || continue
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$stub" "video" "$page_url" "$title" "$id" "" >>"$rows"
-      printf '%s\tsteam\t%s\t%s\t%s\t\n' "$stub" "$id" "$page_url" "$title" >>"$online_meta"
-    done <"$done_tmp"
-    rm -f "$done_tmp"
+      title=$(basename "$gpath" | sed 's/\.[^.]*$//; s/[-_][-_]*/ /g')
+      printf '%s\t%s\t%s\t%s\t%s\n' "$stub" "image" "$gbranch" "$title" "$slug" >>"$rows"
+      printf '%s\tgithub\t%s\t%s\t%s\t\n' "$stub" "$raw" "$blob" "$title" >>"$online_meta"
+    done <"$gh_done"
+    rm -f "$gh_done"
+    total=$gtotal
+  elif [[ $provider == unsplash || $provider == pexels || $provider == pixabay ]]; then
+    local sid stitle spage sthumb sfull slug stub srows meta_tmp
+    if ! stock_key_configured "$provider"; then
+      echo "$provider: missing API key — add it in Settings → Online sources" >&2
+      trap - TERM INT; return 1
+    fi
+    srows=$(mktemp) || { trap - TERM INT; return 1; }
+    meta_tmp=$(mktemp) || { rm -f "$srows"; trap - TERM INT; return 1; }
+    if ! stock_search "$provider" "$query" "$page_num" "$cap" >"$srows" 2>"$meta_tmp"; then
+      cat "$meta_tmp" >&2 2>/dev/null || true
+      rm -f "$srows" "$meta_tmp"; trap - TERM INT; return 1
+    fi
+    total=$(meta_total "$meta_tmp")
+    rm -f "$meta_tmp"
+    if [[ ! -s $srows ]]; then
+      rm -f "$srows"
+      printf '[]\n' >"$items_tmp"
+      trap - TERM INT
+      local _env; _env=$(emit_search_envelope "$items_tmp" "$page_num" "$cap" "$total" 2>/dev/null || printf '[]\n'); (( page_num == 1 )) && save_results_cache "$provider" "$_env" "$query" >/dev/null 2>&1; printf '%s\n' "$_env"
+      return 0
+    fi
+    local sdl sdone
+    sdl=$(mktemp) || { rm -f "$srows"; trap - TERM INT; return 1; }
+    sdone=$(mktemp) || { rm -f "$srows" "$sdl"; trap - TERM INT; return 1; }
+    while IFS=$'\t' read -r sid stitle spage sthumb sfull; do
+      [[ -n $sid && -n $sfull ]] || continue
+      slug="${provider}-$(safe_slug "$sid")"
+      stub="$cache_dir/online/${slug}.jpg"
+      [[ -s $stub || -z $sthumb ]] || printf '%s\t%s\n' "$sthumb" "$stub" >>"$sdl"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sid" "$stitle" "$spage" "$sfull" "$stub" "$slug" >>"$sdone"
+    done <"$srows"
+    rm -f "$srows"
+    if [[ -s $sdl ]]; then
+      workers=$(online_workers)
+      export -f fetch_thumb fetch_thumb_line
+      timeout 90 xargs -a "$sdl" -d '\n' -r -n 1 -P "$workers" bash -c 'fetch_thumb_line "$1"' _ 2>/dev/null || true
+    fi
+    rm -f "$sdl"
+    while IFS=$'\t' read -r sid stitle spage sfull stub slug; do
+      [[ -s $stub ]] || continue
+      stitle=${stitle//$'\t'/ }
+      printf '%s\t%s\t%s\t%s\t%s\n' "$stub" "image" "$page_num" "$stitle" "$sid" >>"$rows"
+      printf '%s\t%s\t%s\t%s\t%s\t\n' "$stub" "$provider" "$sfull" "$spage" "$stitle" >>"$online_meta"
+    done <"$sdone"
+    rm -f "$sdone"
+  elif [[ $provider == custom:* ]]; then
+    local cidx="${provider#custom:}" cid ctitle cpage cthumb cfull slug stub cdone cdl
+    custom_endpoint_json "$cidx" >/dev/null 2>&1 || { echo "custom: unknown endpoint" >&2; trap - TERM INT; return 1; }
+    cdone=$(mktemp) || { trap - TERM INT; return 1; }
+    cdl=$(mktemp) || { rm -f "$cdone"; trap - TERM INT; return 1; }
+    if ! custom_search "$cidx" "$query" "$page_num" >"$cdone"; then
+      rm -f "$cdone" "$cdl"; trap - TERM INT; return 1
+    fi
+    total=""
+    local cresolved
+    cresolved=$(mktemp) || { rm -f "$cdone" "$cdl"; trap - TERM INT; return 1; }
+    while IFS=$'\t' read -r cid ctitle cpage cthumb cfull; do
+      [[ -n $cid && -n $cfull ]] || continue
+      slug="cus-$(safe_slug "$(printf '%s:%s' "$cidx" "$cid")")"
+      stub="$cache_dir/online/${slug}.jpg"
+      [[ -s $stub || -z $cthumb ]] || printf '%s\t%s\n' "$cthumb" "$stub" >>"$cdl"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$cid" "$ctitle" "$cpage" "$cfull" "$stub" "$slug" >>"$cresolved"
+    done <"$cdone"
+    rm -f "$cdone"
+    if [[ -s $cdl ]]; then
+      workers=$(online_workers)
+      export -f fetch_thumb fetch_thumb_line
+      timeout 90 xargs -a "$cdl" -d '\n' -r -n 1 -P "$workers" bash -c 'fetch_thumb_line "$1"' _ 2>/dev/null || true
+    fi
+    rm -f "$cdl"
+    while IFS=$'\t' read -r cid ctitle cpage cfull stub slug; do
+      [[ -s $stub ]] || continue
+      ctitle=${ctitle//$'\t'/ }
+      printf '%s\t%s\t%s\t%s\t%s\n' "$stub" "image" "$page_num" "$ctitle" "$cid" >>"$rows"
+      printf '%s\tcustom\t%s\t%s\t%s\t\n' "$stub" "$cfull" "$cpage" "$ctitle" >>"$online_meta"
+    done <"$cresolved"
+    rm -f "$cresolved"
   else
     trap - TERM INT
     return 1
   fi
-  if [[ $provider == moewalls || $provider == steam ]]; then
+  if [[ $provider == moewalls ]]; then
     # Rank by query-word overlap in the title: video providers' own search
     # is loose, so exact title matches float up instead of drowning
     # between loosely related posts.
@@ -1741,7 +2374,12 @@ grid_search_json() {
           thumb: .[0], preview: null}]' "$rows" >"$items_tmp" || printf '[]\n' >"$items_tmp"
   fi
   trap - TERM INT
-  emit_search_envelope "$items_tmp" "$page_num" "$cap" "$total" || cat "$items_tmp"
+  local out_json
+  out_json=$(emit_search_envelope "$items_tmp" "$page_num" "$cap" "$total" 2>/dev/null || cat "$items_tmp")
+  if (( page_num == 1 )) && [[ -n $out_json ]]; then
+    save_results_cache "$provider" "$out_json" "$query" >/dev/null 2>&1 || true
+  fi
+  printf '%s\n' "$out_json"
 }
 
 config_get_json() {
@@ -1761,16 +2399,10 @@ config_set_key() {
     imageFit)
       [[ $val == crop || $val == fit || $val == stretch ]] || { echo "imageFit must be crop|fit|stretch" >&2; rm -f "$tmp"; return 1; }
       jq --arg m "$val" '.imageFit = $m' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
-    steamUser)
-      [[ $val =~ ^[A-Za-z0-9_.-]{2,64}$ ]] || { echo "steamUser must be 2-64 chars of letters/digits/._-" >&2; rm -f "$tmp"; return 1; }
-      jq --arg v "$val" '.steamUser = $v' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
-    steamCmd)
-      [[ -n $val && -x $val && ! -L $val ]] || { echo "steamCmd must be an executable file" >&2; rm -f "$tmp"; return 1; }
-      jq --arg v "$val" '.steamCmd = $v' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
     enabled)
       [[ $val == true || $val == false ]] || { echo "enabled must be true|false" >&2; rm -f "$tmp"; return 1; }
       jq --argjson b "$val" '.enabled = $b' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
-    includeImages|includeVideos|pauseOnBattery|pauseWhenIdle|muteVideos|pauseOnFullscreen)
+    includeImages|includeVideos|pauseOnBattery|pauseWhenIdle|muteVideos|pauseOnFullscreen|hoverPreviews|preferThemeColors)
       [[ $val == true || $val == false ]] || { echo "$key must be true|false" >&2; rm -f "$tmp"; return 1; }
       jq --argjson b "$val" --arg k "$key" '.[$k] = $b' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
     sceneFps)
@@ -1812,8 +2444,57 @@ config_set_key() {
         (( ok )) || { echo "wallhaven.ratios must be comma-separated WxH (e.g. 16x9,16x10) or empty" >&2; rm -f "$tmp"; return 1; }
       fi
       jq --arg v "$val" '.wallhaven.ratios = $v' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    onlineWorkers)
+      [[ $val =~ ^[0-9]+$ && $val -ge 1 && $val -le 32 ]] || { echo "onlineWorkers must be 1-32" >&2; rm -f "$tmp"; return 1; }
+      jq --argjson m "$val" '.onlineWorkers = $m' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    onlineCacheTtlSeconds)
+      [[ $val =~ ^[0-9]+$ && $val -ge 60 && $val -le 31536000 ]] || { echo "onlineCacheTtlSeconds must be 60-31536000" >&2; rm -f "$tmp"; return 1; }
+      jq --argjson m "$val" '.onlineCacheTtlSeconds = $m' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    libraryDirs)
+      local d canon_dirs=()
+      if [[ -n ${val// /} ]]; then
+        local IFS=','
+        local -a _lib_segs
+        read -ra _lib_segs <<<"$val"
+        for d in "${_lib_segs[@]}"; do
+          d=$(printf '%s' "$d" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          [[ -n $d ]] || continue
+          [[ $d == /* && $d != *".."* && $d != *$'\n'* && -d $d && ! -L $d ]] || { echo "libraryDirs entries must be existing absolute directories (got: $d)" >&2; rm -f "$tmp"; return 1; }
+          canon_dirs+=("$d")
+        done
+      fi
+      local dirs_json
+      dirs_json=$(printf '%s\n' "${canon_dirs[@]}" | jq -R . | jq -s 'map(select(length > 0)) | unique') || { rm -f "$tmp"; return 1; }
+      jq --argjson v "$dirs_json" '.libraryDirs = $v' "$user_config" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; } ;;
+    lweBinary)
+      [[ -z $val || ( $val == /* && -x $val && ! -d $val && $val != *$'\n'* ) ]] || { echo "lweBinary must be an executable absolute path or empty" >&2; rm -f "$tmp"; return 1; }
+      jq --arg v "$val" 'if $v == "" then del(.lweBinary) else .lweBinary = $v end' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    wallhaven.apiKey|github.token|unsplash.apiKey|pexels.apiKey|pixabay.apiKey)
+      [[ ${#val} -le 256 && $val != *$'\n'* && $val != *$'\r'* && $val != *$'\t'* ]] || { echo "$key must be <=256 chars without whitespace control" >&2; rm -f "$tmp"; return 1; }
+      jq --arg key "$key" --arg v "$val" 'setpath($key | split("."); $v)' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    endpoints.wallhaven|endpoints.moewalls|endpoints.unsplash|endpoints.pexels|endpoints.pixabay|endpoints.githubApi|endpoints.githubRaw)
+      [[ -z $val || ( ${#val} -le 300 && $val =~ ^https://[^[:space:]]+$ ) ]] || { echo "$key must be an https:// URL or empty" >&2; rm -f "$tmp"; return 1; }
+      jq --arg key "$key" --arg v "$val" '.endpoints = ((.endpoints // {}) | .[$key | split(".")[1]] = $v)' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    github.repos)
+      printf '%s' "$val" | jq -e 'type == "array" and length <= 50 and all(.[]; type == "object" and (.repo | type) == "string" and (.repo | test("^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")) and ((.branch // "") | test("^[A-Za-z0-9_./-]{0,100}$")) and ((.path // "/") | test("^[A-Za-z0-9_./ -]{0,200}$")))' >/dev/null 2>&1 \
+        || { echo "github.repos must be a JSON array (max 50) of {repo: \"owner/name\", branch, path}" >&2; rm -f "$tmp"; return 1; }
+      jq --argjson v "$val" '.github = ((.github // {}) | .repos = ($v | map({repo, branch: (.branch // ""), path: ((.path // "/") | if . == "" then "/" else . end)})))' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    customEndpoints)
+      printf '%s' "$val" | jq -e 'type == "array" and length <= 20 and all(.[]; type == "object" and (.url | type) == "string" and (.url | length) <= 500 and (.url | test("^https://[^[:space:]]+$")) and ((.name // "") | type) == "string" and ((.name // "") | length) <= 60 and ((.itemsPath // ".items") | test("^\\.[A-Za-z0-9_.-]+$")) and ((.apiKey // "") | type) == "string" and ((.apiKey // "") | length) <= 256 and ((.apiKeyHeader // "Authorization") | test("^[A-Za-z0-9-]{1,40}$")) and ((.apiKeyPrefix // "Bearer ") | length) <= 32 and ((.queryParam // "q") | test("^[A-Za-z0-9_-]{1,32}$")) and ((.pageParam // "page") | test("^[A-Za-z0-9_-]{1,32}$")) and ((.idField // "id") | test("^[A-Za-z0-9_.-]{1,40}$")) and ((.titleField // "title") | test("^[A-Za-z0-9_.-]{1,40}$")) and ((.imageField // "url") | test("^[A-Za-z0-9_.-]{1,40}$")) and ((.thumbField // "thumb") | test("^[A-Za-z0-9_.-]{1,40}$")) and ((.pageUrlField // "page_url") | test("^[A-Za-z0-9_.-]{1,40}$")))' >/dev/null 2>&1 \
+        || { echo "customEndpoints must be a JSON array (max 20) of https endpoints with safe field names" >&2; rm -f "$tmp"; return 1; }
+      jq --argjson v "$val" '.customEndpoints = $v' "$user_config" >"$tmp" || { rm -f "$tmp"; return 1; } ;;
+    hotkeys.open|hotkeys.next)
+      hotkey_set "${key#hotkeys.}" "$val" >/dev/null || { rm -f "$tmp"; return 1; }
+      rm -f "$tmp"
+      config_get_json
+      return 0 ;;
     *) echo "unknown key: $key" >&2; rm -f "$tmp"; return 1 ;;
   esac
+  if ! jq -e 'type == "object"' "$tmp" >/dev/null 2>&1; then
+    echo "wallpaper-engine: internal error — refusing to write an invalid config" >&2
+    rm -f "$tmp"; return 1
+  fi
+  chmod 0600 "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$user_config"
   config_get_json
 }
@@ -1908,7 +2589,7 @@ EOF_EXTS
         cp "$rows_cache" "$rows_file"
       else
         local workers
-        workers=$(nproc); (( workers > 6 )) && workers=6
+        workers=$(online_workers)
         export cache_dir stock_thumbnail_dir MAX_VIDEO_BYTES MIN_VIDEO_BYTES_FLOOR MAX_VIDEO_BYTES_CEILING user_config
         export -f is_video is_image thumbnail_for_video picker_thumbnail_for_image prewarm_media ensure_secure_dir cfg effective_max_video_bytes
         find -L "$tdir" "$udir" -maxdepth 4 -type f \( "${media_args[@]}" \) -print0 2>/dev/null \
@@ -2140,28 +2821,33 @@ cleanup_after_unload() {
 
 usage() {
   cat <<'EOF'
-WallHub (wallpaper-engine.sh) — usage:
+WallHub for Omarchy (wallpaper-engine.sh) — usage:
   wallpaper-engine.sh                  open local picker (images+videos)
   wallpaper-engine.sh next|prev|toggle|status
   wallpaper-engine.sh set <file>
   wallpaper-engine.sh interval <min> | enable | disable
-  wallpaper-engine.sh search wallhaven|moewalls|steam <query>
-  wallpaper-engine.sh grid-local [limit] [playlist] | grid-search wallhaven|moewalls|steam [--page=N] <query>
-    # grid-search serves 20-item pages (Wallhaven's fixed 24-item API pages
-    # are windowed, nothing skipped) as {"items":[...],"total":n|null,
+  wallpaper-engine.sh search wallhaven|moewalls|github|unsplash|pexels|pixabay|custom:<n> <query>
+  wallpaper-engine.sh grid-local [limit] [__all__|__favorites__|<playlist>] | grid-search <provider> [--page=N] <query>
+    # grid-search serves 20-item pages as {"items":[...],"total":n|null,
     # "page":N,"pageSize":20,"hasMore":bool}; rc 1 + no stdout on failure.
+    # Providers: wallhaven, moewalls, github, unsplash, pexels, pixabay, custom:<index>.
+  wallpaper-engine.sh results-cache <provider>   # last cached page-1 envelope or null
   wallpaper-engine.sh apply-key <key> | config-get | config-set <key> <value>
   wallpaper-engine.sh playlists | playlist-create <n> | playlist-delete <n>
   wallpaper-engine.sh playlist-add <n> <files...> | playlist-remove <n> <file>
   wallpaper-engine.sh playlist-activate <n|__all__> | playlist-interval <n> <min> | playlist-mode <n> <mode>
   wallpaper-engine.sh delete-file <path> | favorite-toggle <path>
-  wallpaper-engine.sh steam-login <user> | steam-status   # one-time login (terminal or the panel's sign-in form) owning Wallpaper Engine
-  wallpaper-engine.sh schedules | schedule-add <HH:MM> <pick> | schedule-remove <HH:MM> [pick]
+  wallpaper-engine.sh schedules | schedule-add <HH:MM> <pick|__next__> [playlist] | schedule-remove <HH:MM> [pick]
   wallpaper-engine.sh monitors | monitor-set <output> <file> | monitor-clear <output> | monitor-fit <output> <crop|fit|stretch>
     # per-monitor pins: sticky over rotation, shown with per-output fit mode
-  wallpaper-engine.sh workshop-list | workshop-apply <id> | workshop-properties <id>
+  wallpaper-engine.sh scenes-list | scene-apply <id> | scene-properties <id>
   wallpaper-engine.sh scene-prop-set <id> <name> <value> | scene-prop-reset <id>
-    # local Steam Workshop library (no login); scenes/web need linux-wallpaperengine
+    # local scene projects (project.json) in library folders; need linux-wallpaperengine
+  wallpaper-engine.sh profiles-list | profile-save <name> | profile-load <name> | profile-delete <name> | profile-rename <old> <new> | profile-duplicate <old> <new>
+  wallpaper-engine.sh export [md|json] [path]   # collection list (stdout or file)
+  wallpaper-engine.sh config-export <path> | config-import <path> | config-reset <section|all>
+  wallpaper-engine.sh theme-colors | media-color <file> | color-distance <hex1> <hex2>
+  wallpaper-engine.sh hotkey-set <open|next> <combo>
   wallpaper-engine.sh doctor [--json]   # environment checks
   wallpaper-engine.sh download-status | preview-fetch <key>
     # live download progress (polled by the panel) + cached hover previews
@@ -2199,13 +2885,38 @@ case "${1:-}" in
   enable) tmp=$(mktemp) && jq '.enabled = true' "$user_config" >"$tmp" && mv -f "$tmp" "$user_config"; printf '0' >"$paused_state" 2>/dev/null || true ;;
   disable) tmp=$(mktemp) && jq '.enabled = false' "$user_config" >"$tmp" && mv -f "$tmp" "$user_config" ;;
   search)
-    case "${2:-}" in
-      wallhaven) shift 2; online_search_wallhaven "${*:-anime}" ;;
-      moewalls|moe|moewalls.com) shift 2; online_search_moewalls "${*:-anime}" ;;
-      steam|workshop|sw) shift 2; online_search_steam "${*:-anime}" ;;
-      *) echo "usage: search wallhaven|moewalls|steam <query>" >&2; exit 1 ;;
+    provider="${2:-}"; shift 2 || true
+    case "$provider" in
+      wallhaven) online_search_wallhaven "${*:-anime}" ;;
+      moewalls|moe|moewalls.com) online_search_moewalls "${*:-anime}" ;;
+      github|unsplash|pexels|pixabay) grid_search_json "$provider" --page=1 "${*:-}" ;;
+      custom:*) grid_search_json "$provider" --page=1 "${*:-}" ;;
+      *) echo "usage: search wallhaven|moewalls|github|unsplash|pexels|pixabay|custom:<index> <query>" >&2; exit 1 ;;
     esac
     ;;
+  results-cache) cached_results_json "${2:-}" ;;
+  profiles-list) profiles_list_json ;;
+  profile-save) profile_save "${2:-}" ;;
+  profile-load) profile_load "${2:-}" ;;
+  profile-delete) profile_delete "${2:-}" ;;
+  profile-rename) profile_rename "${2:-}" "${3:-}" ;;
+  profile-duplicate) profile_duplicate "${2:-}" "${3:-}" ;;
+  export)
+    if [[ -n ${3:-} ]]; then
+      p=$(resolve_user_path "$3") || exit 1
+      content=$(export_collection "${2:-json}") || exit 1
+      atomic_write "$p" "$content" || { echo "could not write: $p" >&2; exit 1; }
+      printf '%s\n' "$p"
+    else
+      export_collection "${2:-json}"
+    fi ;;
+  config-export) config_export_file "${2:-}" ;;
+  config-import) config_import_file "${2:-}" ;;
+  config-reset) config_reset_section "${2:-}" ;;
+  theme-colors) theme_colors_json ;;
+  media-color) media_dominant_hex "${2:-}" ;;
+  color-distance) color_distance "${2:-}" "${3:-}"; printf '\n' ;;
+  hotkey-set) hotkey_set "${2:-}" "${3:-}" ;;
   online-status)
     cur=$(online_cache_bytes); max=$(cfg '.onlineCacheMaxBytes' '536870912')
     count=$(find "$cache_dir/online" -type f 2>/dev/null | wc -l)
@@ -2229,28 +2940,28 @@ case "${1:-}" in
   monitor-fit) monitor_fit "${2:-}" "${3:-}" ;;
   download-status) download_status ;;
   preview-fetch) preview_fetch "${2:-}" ;;
-  workshop-list) workshop_list_json ;;
-  workshop-apply)
-    [[ ${2:-} =~ ^[A-Za-z0-9_]{1,64}$ ]] || { echo "usage: workshop-apply <id>" >&2; exit 1; }
-    workshop_apply "$2" && cat "$current_state" ;;
-  workshop-properties) workshop_properties "${2:-}" ;;
+  scenes-list) scene_list_json ;;
+  scene-apply)
+    [[ ${2:-} =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] || { echo "usage: scene-apply <id>" >&2; exit 1; }
+    scene_apply "$2" && cat "$current_state" ;;
+  scene-properties) scene_properties "${2:-}" ;;
   scene-prop-set) scene_prop_set "${2:-}" "${3:-}" "${4:-}" ;;
   scene-prop-reset) scene_prop_reset "${2:-}" ;;
   doctor) if [[ ${2:-} == --json ]]; then doctor_json; else doctor_text; fi ;;
   fullscreen-outputs) fullscreen_outputs ;;
   schedules) schedules_json ;;
-  schedule-add) schedule_add "${2:-}" "${3:-}" ;;
+  schedule-add) schedule_add "${2:-}" "${3:-}" "${4:-}" ;;
   schedule-remove) schedule_remove "${2:-}" "${3:-}" ;;
   grid-search)
-    case "${2:-}" in
+    provider="${2:-}"
+    case "$provider" in
       wallhaven) shift 2; grid_search_json wallhaven "$@" ;;
       moewalls|moe|moewalls.com) shift 2; grid_search_json moewalls "$@" ;;
-      steam|workshop|sw) shift 2; grid_search_json steam "$@" ;;
-      *) echo "usage: grid-search wallhaven|moewalls|steam [--page=N] <query>" >&2; exit 1 ;;
+      github|unsplash|pexels|pixabay) shift 2; grid_search_json "$provider" "$@" ;;
+      custom:*) shift 2; grid_search_json "$provider" "$@" ;;
+      *) echo "usage: grid-search wallhaven|moewalls|github|unsplash|pexels|pixabay|custom:<index> [--page=N] <query>" >&2; exit 1 ;;
     esac
     ;;
-  steam-login) steam_login "${2:-}" ;;
-  steam-status) steam_status ;;
   apply-key)
     [[ -n ${2:-} ]] || { echo "usage: apply-key <key>" >&2; exit 1; }
     online_apply_stub "$2" && cat "$current_state" ;;
