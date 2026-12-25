@@ -4427,9 +4427,6 @@ Item {
                       onTextChanged: root.settingsSearch = text
                       font.family: root.fontFamily
                       font.pixelSize: 12
-                      backgroundColor: root.insetFill
-                      border.width: 1
-                      border.color: root.cardBorder
                       padding.left: 10; padding.right: 10
                     }
                     ActionButton {
@@ -4634,9 +4631,6 @@ Item {
                                   onTextChanged: root.newLibraryDir = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  backgroundColor: root.insetFill
-                                  border.width: 1
-                                  border.color: root.cardBorder
                                   padding.left: 8
                                 }
                                 ActionButton {
@@ -4904,9 +4898,6 @@ Item {
                               onEditingFinished: root.setGlobal("fullscreenIgnore", text.split(",").map(function(x) { return x.trim() }).filter(function(x) { return x !== "" }))
                               font.family: root.fontFamily
                               font.pixelSize: 12
-                              backgroundColor: root.insetFill
-                              border.width: 1
-                              border.color: root.cardBorder
                               padding.left: 8
                             }
                           }
@@ -5032,9 +5023,6 @@ Item {
                                   onTextChanged: root.newGithubRepo = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  backgroundColor: root.insetFill
-                                  border.width: 1
-                                  border.color: root.cardBorder
                                   padding.left: 8
                                 }
                                 TextField {
@@ -5045,9 +5033,6 @@ Item {
                                   onTextChanged: root.newGithubBranch = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  backgroundColor: root.insetFill
-                                  border.width: 1
-                                  border.color: root.cardBorder
                                   padding.left: 8
                                 }
                                 TextField {
@@ -5058,9 +5043,6 @@ Item {
                                   onTextChanged: root.newGithubPath = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  backgroundColor: root.insetFill
-                                  border.width: 1
-                                  border.color: root.cardBorder
                                   padding.left: 8
                                 }
                                 ActionButton {
@@ -5099,9 +5081,6 @@ Item {
                                 onEditingFinished: root.setGlobal("github.token", text)
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                             }
@@ -5207,9 +5186,6 @@ Item {
                                   onTextChanged: root.newCustomName = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  backgroundColor: root.insetFill
-                                  border.width: 1
-                                  border.color: root.cardBorder
                                   padding.left: 8
                                 }
                                 TextField {
@@ -5220,9 +5196,6 @@ Item {
                                   onTextChanged: root.newCustomUrl = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  backgroundColor: root.insetFill
-                                  border.width: 1
-                                  border.color: root.cardBorder
                                   padding.left: 8
                                 }
                                 ActionButton {
@@ -5269,9 +5242,6 @@ Item {
                                 onTextChanged: root.scheduleTimeInput = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                               TextField {
@@ -5282,9 +5252,6 @@ Item {
                                 onTextChanged: root.schedulePickInput = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                               ComboBox {
@@ -5348,9 +5315,6 @@ Item {
                               onEditingFinished: root.setGlobal("lweAssetsDir", text)
                               font.family: root.fontFamily
                               font.pixelSize: 12
-                              backgroundColor: root.insetFill
-                              border.width: 1
-                              border.color: root.cardBorder
                               padding.left: 8
                             }
                           }
@@ -5365,9 +5329,6 @@ Item {
                               onEditingFinished: root.setGlobal("lweBinary", text)
                               font.family: root.fontFamily
                               font.pixelSize: 12
-                              backgroundColor: root.insetFill
-                              border.width: 1
-                              border.color: root.cardBorder
                               padding.left: 8
                             }
                           }
@@ -5420,9 +5381,6 @@ Item {
                                   onTextChanged: root.profileNameInput = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  backgroundColor: root.insetFill
-                                  border.width: 1
-                                  border.color: root.cardBorder
                                   padding.left: 8
                                 }
                                 ActionButton {
@@ -5504,9 +5462,6 @@ Item {
                                 onTextChanged: root.exportConfigPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                               ActionButton {
@@ -5529,9 +5484,6 @@ Item {
                                 onTextChanged: root.importConfigPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                               ActionButton {
@@ -5585,9 +5537,6 @@ Item {
                                 onTextChanged: root.exportCollectionPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                               ActionButton {
@@ -5611,9 +5560,6 @@ Item {
                                 onEditingFinished: root.setHotkey("open", text)
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                               TextField {
@@ -5624,9 +5570,6 @@ Item {
                                 onEditingFinished: root.setHotkey("next", text)
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                             }
@@ -5689,9 +5632,6 @@ Item {
                                 onTextChanged: root.exportCollectionPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                backgroundColor: root.insetFill
-                                border.width: 1
-                                border.color: root.cardBorder
                                 padding.left: 8
                               }
                               ActionButton {
