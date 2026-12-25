@@ -2449,7 +2449,6 @@ Item {
   component SettingsHeading: Label {
     required property string text
     property string subtitle: ""
-    implicitWidth: 760
     font.family: root.displayFamily
     font.pixelSize: 20
     font.weight: Font.DemiBold
