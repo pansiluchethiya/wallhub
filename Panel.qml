@@ -4630,7 +4630,6 @@ Item {
                                   onTextChanged: root.newLibraryDir = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  padding: 8
                                 }
                                 ActionButton {
                                   label: strings.t("Add")
@@ -4897,7 +4896,6 @@ Item {
                               onEditingFinished: root.setGlobal("fullscreenIgnore", text.split(",").map(function(x) { return x.trim() }).filter(function(x) { return x !== "" }))
                               font.family: root.fontFamily
                               font.pixelSize: 12
-                              padding: 8
                             }
                           }
                         }
@@ -5022,7 +5020,6 @@ Item {
                                   onTextChanged: root.newGithubRepo = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  padding: 8
                                 }
                                 TextField {
                                   Layout.preferredWidth: 90
@@ -5032,7 +5029,6 @@ Item {
                                   onTextChanged: root.newGithubBranch = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  padding: 8
                                 }
                                 TextField {
                                   Layout.preferredWidth: 110
@@ -5042,7 +5038,6 @@ Item {
                                   onTextChanged: root.newGithubPath = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  padding: 8
                                 }
                                 ActionButton {
                                   label: strings.t("Add")
@@ -5080,7 +5075,6 @@ Item {
                                 onEditingFinished: root.setGlobal("github.token", text)
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                             }
                           }
@@ -5185,7 +5179,6 @@ Item {
                                   onTextChanged: root.newCustomName = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  padding: 8
                                 }
                                 TextField {
                                   Layout.fillWidth: true
@@ -5195,7 +5188,6 @@ Item {
                                   onTextChanged: root.newCustomUrl = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  padding: 8
                                 }
                                 ActionButton {
                                   label: strings.t("Add")
@@ -5241,7 +5233,6 @@ Item {
                                 onTextChanged: root.scheduleTimeInput = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                               TextField {
                                 Layout.fillWidth: true
@@ -5251,7 +5242,6 @@ Item {
                                 onTextChanged: root.schedulePickInput = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                               ComboBox {
                                 Layout.preferredWidth: 160
@@ -5314,7 +5304,6 @@ Item {
                               onEditingFinished: root.setGlobal("lweAssetsDir", text)
                               font.family: root.fontFamily
                               font.pixelSize: 12
-                              padding: 8
                             }
                           }
                           SettingRow {
@@ -5328,7 +5317,6 @@ Item {
                               onEditingFinished: root.setGlobal("lweBinary", text)
                               font.family: root.fontFamily
                               font.pixelSize: 12
-                              padding: 8
                             }
                           }
                           Repeater {
@@ -5380,7 +5368,6 @@ Item {
                                   onTextChanged: root.profileNameInput = text
                                   font.family: root.fontFamily
                                   font.pixelSize: 12
-                                  padding: 8
                                 }
                                 ActionButton {
                                   label: strings.t("Save")
@@ -5461,7 +5448,6 @@ Item {
                                 onTextChanged: root.exportConfigPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                               ActionButton {
                                 label: strings.t("Export")
@@ -5483,7 +5469,6 @@ Item {
                                 onTextChanged: root.importConfigPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                               ActionButton {
                                 label: strings.t("Import")
@@ -5536,7 +5521,6 @@ Item {
                                 onTextChanged: root.exportCollectionPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                               ActionButton {
                                 label: strings.t("Export")
@@ -5559,7 +5543,6 @@ Item {
                                 onEditingFinished: root.setHotkey("open", text)
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                               TextField {
                                 Layout.preferredWidth: 190
@@ -5569,7 +5552,6 @@ Item {
                                 onEditingFinished: root.setHotkey("next", text)
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                             }
                           }
@@ -5631,7 +5613,6 @@ Item {
                                 onTextChanged: root.exportCollectionPath = text
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
-                                padding: 8
                               }
                               ActionButton {
                                 label: strings.t("Export")
