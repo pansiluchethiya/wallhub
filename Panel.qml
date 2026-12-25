@@ -556,8 +556,19 @@ Item {
         rowImp: Math.round(centerRow.implicitWidth),
         centerW: Math.round(centerCol.width),
         centerImp: Math.round(centerCol.implicitWidth),
+        galleryW: Math.round(galleryContent.width),
+        galleryH: Math.round(galleryContent.height),
         gridW: Math.round(gridFlow.width),
-        gridImp: Math.round(gridFlow.implicitWidth)
+        gridImp: Math.round(gridFlow.implicitWidth),
+        gridH: Math.round(gridFlow.height)
+      },
+      procs: {
+        configRunning: configProc.running,
+        gridRunning: gridProc.running,
+        searchRunning: searchProc.running,
+        configTag: configProc.tag,
+        gridTag: gridProc.tag,
+        bgSerial: root.bgSerial
       }
     })
   }
