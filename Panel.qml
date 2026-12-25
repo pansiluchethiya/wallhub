@@ -5245,9 +5245,9 @@ Item {
                               ComboBox {
                                 Layout.preferredWidth: 160
                                 Layout.preferredHeight: 32
-                                model: root.playlists()
-                                currentText: root.schedulePlaylistPick
-                                onActivated: root.schedulePlaylistPick = currentText
+                                model: [""].concat(root.playlists().map(function(p) { return p.name }))
+                                currentIndex: Math.max(0, ([""].concat(root.playlists().map(function(p) { return p.name }))).indexOf(root.schedulePlaylistPick))
+                                onActivated: root.schedulePlaylistPick = model[currentIndex]
                                 font.family: root.fontFamily
                                 font.pixelSize: 12
                               }
@@ -5510,8 +5510,8 @@ Item {
                                 Layout.preferredWidth: 90
                                 Layout.preferredHeight: 30
                                 model: ["md", "json"]
-                                currentText: root.exportCollectionPath.endsWith(".json") ? "json" : "md"
-                                onActivated: root.exportCollectionPath = root.exportCollectionPath.replace(/\.(md|json)$/, "")
+                                currentIndex: root.exportCollectionPath.endsWith(".json") ? 1 : 0
+                                onActivated: root.exportCollectionPath = root.exportCollectionPath.replace(/\.(md|json)$/, "") + (currentIndex === 1 ? ".json" : ".md")
                               }
                               TextField {
                                 Layout.fillWidth: true
