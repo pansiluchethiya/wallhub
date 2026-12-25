@@ -3324,6 +3324,10 @@ Item {
             id: centerRow
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // The card is a fixed 940px; fillHeight alone was leaving this
+            // row at its implicit height in some shell layout passes. A
+            // concrete preferred height keeps the grid area full size.
+            Layout.preferredHeight: 880
             spacing: 0
 
             // ============ CENTER ============
