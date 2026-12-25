@@ -63,6 +63,11 @@ call_stdin() {
   ' _ "$ENGINE" "$fn" "$@" <"$stdin_file"
 }
 
+make_png() {
+  # 1x1 red PNG, independent of ImageMagick availability in CI.
+  printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' | base64 -d > "$1"
+}
+
 call_rc() {
   # same as call, but prints nothing — just returns the function's exit code.
   call "$@" >/dev/null 2>&1
@@ -217,8 +222,8 @@ assert_rc "resolve_schedule_pick: rejects an absolute path outside allowed prefi
 th6=$(new_testhome)
 echo -n "sometheme" >"$th6/.local/state/omarchy/current/theme.name"
 mkdir -p "$th6/.config/omarchy/backgrounds/sometheme"
-convert -size 8x8 xc:red "$th6/.config/omarchy/backgrounds/sometheme/a.png" 2>/dev/null || touch "$th6/.config/omarchy/backgrounds/sometheme/a.png"
-convert -size 8x8 xc:blue "$th6/.config/omarchy/backgrounds/sometheme/b.png" 2>/dev/null || touch "$th6/.config/omarchy/backgrounds/sometheme/b.png"
+make_png "$th6/.config/omarchy/backgrounds/sometheme/a.png"
+make_png "$th6/.config/omarchy/backgrounds/sometheme/b.png"
 echo '{"enabled":true,"intervalMinutes":10,"mode":"shuffle","includeImages":true,"includeVideos":true,"transitionMs":420,"schedules":[],"playlists":[],"activePlaylist":null}' >"$th6/.config/omarchy/wallhub.json"
 call "$th6" favorite_toggle "$th6/.config/omarchy/backgrounds/sometheme/b.png" >/dev/null
 grid_out=$(call "$th6" grid_local_json 10)
@@ -677,7 +682,7 @@ assert_eq "config_set_key github.repos: keeps the repo list" '["a/b"]' "$(jq -c 
 # ---- grid-local aggregates custom library dirs and truncates on stderr ----
 thl=$(new_testhome)
 mkdir -p "$thl/custom"
-convert -size 16x16 xc:red "$thl/custom/red.png" 2>/dev/null || printf 'png' >"$thl/custom/red.png"
+make_png "$thl/custom/red.png"
 call "$thl" config_set_key libraryDirs "$thl/custom" >/dev/null 2>&1
 grid_out=$(call "$thl" grid_local_json 10 "")
 assert_eq "grid_local_json: includes a custom library dir" "true" "$(jq -r --arg p "$thl/custom/red.png" 'any(.[]; .key == $p)' <<<"$grid_out")"
