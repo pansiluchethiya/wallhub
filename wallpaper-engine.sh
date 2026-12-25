@@ -775,7 +775,19 @@ picker_thumbnail_for_image() {
     ensure_secure_dir "$cache_dir" || return 1
     tmp=$(mktemp -p "$cache_dir" ".${hash}.XXXXXX.jpg") || return 1
     chmod 0600 "$tmp" 2>/dev/null || true
-    timeout 12 env VIPS_CONCURRENCY=1 vipsthumbnail "$media" --size 1536x864 --smartcrop=centre --path "$tmp[Q=82,strip]" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+    if ! timeout 12 env VIPS_CONCURRENCY=1 vipsthumbnail "$media" --size 1536x864 --smartcrop=centre --path "$tmp[Q=82,strip]" >/dev/null 2>&1; then
+      # libvips is optional in minimal installs; fall back to ImageMagick
+      # (or ffmpeg for image sequences) so the grid still shows a thumb.
+      rm -f "$tmp"
+      if command -v magick >/dev/null 2>&1; then
+        magick "$media" -auto-orient -resize '1536x864>' -strip -quality 82 "$tmp" 2>/dev/null || true
+      elif command -v convert >/dev/null 2>&1; then
+        convert "$media" -auto-orient -resize '1536x864>' -strip -quality 82 "$tmp" 2>/dev/null || true
+      elif command -v ffmpeg >/dev/null 2>&1; then
+        ffmpeg -nostdin -hide_banner -loglevel error -y -i "$media" -frames:v 1 -vf "scale=1536:-2:force_original_aspect_ratio=decrease" -q:v 3 "$tmp" 2>/dev/null || true
+      fi
+      [[ -s $tmp ]] || { rm -f "$tmp"; return 1; }
+    fi
     chmod 0644 "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$thumbnail"
     chmod 0644 "$thumbnail" 2>/dev/null || true
