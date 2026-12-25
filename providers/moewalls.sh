@@ -17,8 +17,8 @@
 # Requires: curl, jq
 # shellcheck disable=SC2155
 
-MOEWALLS_BASE="https://moewalls.com"
-MOEWALLS_DL_BASE="https://go.moewalls.com/download.php?video="
+: "${MOEWALLS_BASE:=https://moewalls.com}"
+: "${MOEWALLS_DL_BASE:=https://go.moewalls.com/download.php?video=}"
 
 # moewalls_search <query> [per_page] [page] -> TSV: post_id \t title \t page_url
 # Result totals (X-WP-Total / X-WP-TotalPages headers) go to stderr as

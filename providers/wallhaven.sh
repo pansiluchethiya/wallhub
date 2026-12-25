@@ -9,8 +9,9 @@ wallhaven_search() {
   local sorting="${4:-random}" atleast="${5:-1920x1080}" ratios="${6:-16x9}" page="${7:-1}"
   local url resp total last
 
-  url="https://wallhaven.cc/api/v1/search?q=$(printf '%s' "$query" | jq -sRr @uri)"
+  url="${WALLHAVEN_BASE:-https://wallhaven.cc}/api/v1/search?q=$(printf '%s' "$query" | jq -sRr @uri)"
   url+="&categories=${categories}&purity=${purity}&sorting=${sorting}&order=desc"
+  [[ -n ${WALLHAVEN_API_KEY:-} ]] && url+="&apikey=$(printf '%s' "$WALLHAVEN_API_KEY" | jq -sRr @uri)"
   [[ -n $atleast ]] && url+="&atleast=${atleast}"
   [[ -n $ratios ]] && url+="&ratios=${ratios}"
   url+="&page=${page}"

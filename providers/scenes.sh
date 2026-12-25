@@ -1,70 +1,47 @@
 #!/bin/bash
-# Local Steam Workshop library (Wallpaper Engine, appid 431960) and the
-# optional linux-wallpaperengine scene backend. Sourced by
-# wallpaper-engine.sh, which provides cfg, theme_dirs, apply_file,
-# atomic_write, picker_thumbnail_for_image, write_attribution_sidecar, …
-#
-# Unlike providers/steam.sh this never logs in or downloads: it only reads
-# items the user already has on disk (subscribed in the Steam client or
-# fetched earlier through steamcmd).
+# Scene support for WallHub for Omarchy: local projects with a project.json
+# (type scene|web, rendered by linux-wallpaperengine) or a video file, found
+# in the library folders — no Steam integration and no login. Sourced by
+# wallpaper-engine.sh, which provides cfg, library_search_dirs, apply_file,
+# atomic_write, ensure_secure_dir, write_attribution_sidecar, ...
 
-WORKSHOP_APPID="431960"
-# Item ids: numeric Workshop ids, or folder names of the sample scenes the
-# Wallpaper Engine app ships in projects/defaultprojects.
-WK_ID_RE='^[A-Za-z0-9_]{1,64}$'
+SCENE_ID_RE='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$'
 
-# workshop_roots — one item-container dir per line (deduped, canonical):
-# Workshop content and the app's bundled sample scenes, for every Steam
-# library listed in each known root's libraryfolders.vdf, plus config
-# .workshopDirs[] for anything unusual.
-workshop_roots() {
-  local roots=(
-    "$HOME/.local/share/Steam"
-    "$HOME/.steam/steam"
-    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
-    "$HOME/snap/steam/common/.local/share/Steam"
-  )
-  local root vdf lib dir
-  {
-    for root in "${roots[@]}"; do
-      [[ -d $root ]] || continue
-      printf '%s\n' "$root/steamapps/workshop/content/$WORKSHOP_APPID" \
-        "$root/steamapps/common/wallpaper_engine/projects/defaultprojects"
-      vdf="$root/steamapps/libraryfolders.vdf"
-      [[ -f $vdf && ! -L $vdf ]] || continue
-      # "path"		"/mnt/games/SteamLibrary"
-      while IFS= read -r lib; do
-        printf '%s\n' "$lib/steamapps/workshop/content/$WORKSHOP_APPID" \
-          "$lib/steamapps/common/wallpaper_engine/projects/defaultprojects"
-      done < <(sed -n -E 's/^[[:space:]]*"path"[[:space:]]+"([^"]+)".*$/\1/p' "$vdf" | head -n 32)
-    done
-    jq -r '.workshopDirs[]? | strings' "$user_config" 2>/dev/null | head -n 32
-  } | while IFS= read -r dir; do
-    [[ $dir == /* && $dir != *$'\t'* ]] || continue
+# scene_roots — canonical folders searched for scene projects (the library
+# folders, deduped, without symlinks).
+scene_roots() {
+  local dir
+  while IFS= read -r dir; do
+    [[ -n $dir && $dir == /* && -d $dir && ! -L $dir ]] || continue
     dir=$(readlink -f "$dir" 2>/dev/null) || continue
-    [[ -d $dir ]] && printf '%s\n' "$dir"
-  done | awk '!seen[$0]++'
+    [[ $dir != *$'\t'* && $dir != *$'\n'* ]] && printf '%s\n' "$dir"
+  done < <(library_search_dirs) | awk '!seen[$0]++'
 }
 
-# workshop_item_dir <id> — content dir of one item, searched across roots.
-workshop_item_dir() {
-  local id="$1" root
-  [[ $id =~ $WK_ID_RE ]] || return 1
+# scene_item_dir <id> — folder of a scene project by its id (folder name).
+scene_item_dir() {
+  local id="$1" root d
+  [[ $id =~ $SCENE_ID_RE && $id != *".."* ]] || return 1
   while IFS= read -r root; do
-    [[ -d $root/$id && ! -L $root/$id && -f $root/$id/project.json ]] && { printf '%s' "$root/$id"; return 0; }
-  done < <(workshop_roots)
+    while IFS= read -r d; do
+      [[ -n $d ]] || continue
+      if [[ $(basename "$d") == "$id" && -f $d/project.json ]]; then printf '%s' "$d"; return 0; fi
+    done < <(find -L "$root" -maxdepth 4 -type f -name project.json -printf '%h\n' 2>/dev/null | head -n 400)
+  done < <(scene_roots)
   return 1
 }
 
-# workshop_is_item_dir <path> — true for a canonical item dir under a root
-# (used to validate scene paths coming back from state files).
-workshop_is_item_dir() {
-  local p="$1" root
+# scene_is_item_dir <path> — true for a canonical scene project dir inside
+# a library root (used to validate scene paths coming back from state files).
+scene_is_item_dir() {
+  local p="$1" root canon
   [[ $p == /* && $p != *..* && $p != *$'\n'* ]] || return 1
   [[ -d $p && ! -L $p && -f $p/project.json ]] || return 1
+  canon=$(readlink -f "$p" 2>/dev/null) || return 1
+  [[ $canon == "$p" ]] || return 1
   while IFS= read -r root; do
-    [[ $p == "$root/"* && ${p#"$root/"} =~ $WK_ID_RE ]] && return 0
-  done < <(workshop_roots)
+    [[ $p == "$root/"* ]] && return 0
+  done < <(scene_roots)
   return 1
 }
 
@@ -80,10 +57,10 @@ lwe_bin() {
   printf '%s' "$b"
 }
 
-# workshop_item_json <dir> — one panel item from an item dir's project.json.
+# scene_item_json <dir> — one panel item from a scene dir's project.json.
 # Paths are resolved inside the item dir only (basename of .file/.preview),
 # so a crafted project.json cannot point the panel elsewhere.
-workshop_item_json() {
+scene_item_json() {
   local dir="$1" id has_lwe=false cur=""
   id=$(basename "$dir")
   lwe_bin >/dev/null 2>&1 && has_lwe=true
@@ -92,84 +69,75 @@ workshop_item_json() {
   head -c 262144 "$dir/project.json" | jq -c --arg dir "$dir" --arg id "$id" \
     --argjson lwe "$has_lwe" --arg cur "$cur" '
     def base: tostring | split("/") | last;
-    ((.type // "") | ascii_downcase) as $type
+    ((.type // "scene") | ascii_downcase) as $type
     | ((.file // "") | base) as $file
     | ((.preview // "") | base) as $preview
     | {
-        key: ("workshop:" + $id),
-        workshopId: $id,
+        key: ("scene:" + $id),
+        sceneId: $id,
         title: ((.title // $id) | tostring | .[0:200]),
-        kind: (if $type == "video" then "video" elif $type == "scene" then "scene"
-               elif $type == "web" then "web" else "other" end),
+        kind: (if $type == "video" then "video" elif $type == "web" then "web" else "scene" end),
         dir: $dir,
         file: (if $file != "" then ($dir + "/" + $file) else null end),
         thumb: (if $preview != "" then ($dir + "/" + $preview) else null end),
-        source: "workshop",
-        bundled: ($id | test("^[0-9]+$") | not),
-        attribution: {provider: (if ($id | test("^[0-9]+$")) then "workshop" else "wallpaper-engine" end),
-                      title: ((.title // $id) | tostring),
-                      sourceUrl: (if ($id | test("^[0-9]+$"))
-                                  then ("https://steamcommunity.com/sharedfiles/filedetails/?id=" + $id) else null end)}
+        source: "scene",
+        attribution: {provider: "scene", title: ((.title // $id) | tostring), sourceUrl: null}
       }
     | .playable = (if .kind == "video" then (.file != null)
-                   elif .kind == "scene" or .kind == "web" then $lwe else false end)
+                   else $lwe end)
     | .reason = (if .playable then null
                  elif .kind == "scene" or .kind == "web" then "needs-lwe"
                  else "unsupported" end)
-    | .current = ($cur == $dir or ($cur | endswith("/wk-" + $id + "." + (($file | split(".") | last) // ""))))
+    | .current = ($cur == $dir or ($cur | endswith("/sc-" + $id + "." + (($file | split(".") | last) // ""))))
   ' 2>/dev/null
 }
 
-# workshop_list_json — every local Workshop item as a JSON array.
-workshop_list_json() {
+# scene_list_json — every scene project in the library as a JSON array.
+scene_list_json() {
   local root d
   {
     while IFS= read -r root; do
-      for d in "$root"/*/; do
+      while IFS= read -r d; do
         d=${d%/}
         [[ -d $d && ! -L $d && -f $d/project.json ]] || continue
-        [[ $(basename "$d") =~ $WK_ID_RE ]] || continue
-        workshop_item_json "$d"
-      done
-    done < <(workshop_roots)
-  } | jq -s '
-    # Bundled samples without a usable type (audio-only demos) are noise.
-    map(select(.bundled == false or .kind != "other"))
-    | unique_by(.workshopId) | sort_by((if .bundled then 1 else 0 end), (.title | ascii_downcase))'
+        [[ $(basename "$d") =~ $SCENE_ID_RE ]] || continue
+        scene_item_json "$d"
+      done < <(find -L "$root" -maxdepth 4 -type f -name project.json -printf '%h\n' 2>/dev/null | head -n 400)
+    done < <(scene_roots)
+  } | jq -s 'unique_by(.sceneId) | sort_by(.title | ascii_downcase)'
 }
 
-# workshop_import_video <dir> <file> <id> <title> — hard-links (or copies)
-# the item's video into the theme's backgrounds/workshop/ folder so it
+# scene_import_video <dir> <file> <id> <title> — links (or copies) the
+# project's video into the theme's backgrounds/scenes/ folder so it
 # rotates, gets favorited and validated like any other wallpaper.
-workshop_import_video() {
-  local dir="$1" src="$2" id="$3" title="$4" udir wdir ext dest
+scene_import_video() {
+  local dir="$1" src="$2" id="$3" title="$4" udir sdir ext dest
   [[ -f $src && ! -L $src && $src == "$dir/"* ]] || return 1
   ext="${src##*.}"; ext="${ext,,}"
   [[ $ext =~ ^(mp4|mkv|webm|mov|m4v)$ ]] || return 1
   mapfile -t _dirs < <(theme_dirs)
-  udir="${_dirs[1]}"; wdir="$udir/workshop"
-  ensure_secure_dir "$wdir" || return 1
-  dest="$wdir/wk-$id.$ext"
+  udir="${_dirs[1]}"; sdir="$udir/scenes"
+  ensure_secure_dir "$sdir" || return 1
+  dest="$sdir/sc-$id.$ext"
   if [[ ! -f $dest ]]; then
     ln "$src" "$dest" 2>/dev/null || cp --reflink=auto "$src" "$dest" || return 1
   fi
-  write_attribution_sidecar "$dest" "workshop" \
-    "https://steamcommunity.com/sharedfiles/filedetails/?id=$id" "$title" || true
+  write_attribution_sidecar "$dest" "scene" "" "$title" || true
   printf '%s' "$dest"
 }
 
-# workshop_apply <id> — videos are imported then applied as files; scenes
-# and web wallpapers go to linux-wallpaperengine through the service.
-workshop_apply() {
+# scene_apply <id> — video projects are imported then applied as files;
+# scene and web projects go to linux-wallpaperengine through the service.
+scene_apply() {
   local id="$1" dir item kind title file dest poster
-  dir=$(workshop_item_dir "$id") || { omarchy-notification-send "Workshop item not found" -t 2000; return 1; }
-  item=$(workshop_item_json "$dir") || return 1
+  dir=$(scene_item_dir "$id") || { omarchy-notification-send "Scene not found" -t 2000; return 1; }
+  item=$(scene_item_json "$dir") || return 1
   kind=$(jq -r '.kind' <<<"$item"); title=$(jq -r '.title' <<<"$item")
   case $kind in
     video)
       file=$(jq -r '.file // empty' <<<"$item")
-      dest=$(workshop_import_video "$dir" "$file" "$id" "$title") || {
-        omarchy-notification-send "Could not import Workshop video" -t 2500; return 1; }
+      dest=$(scene_import_video "$dir" "$file" "$id" "$title") || {
+        omarchy-notification-send "Could not import scene video" -t 2500; return 1; }
       apply_file "$dest"
       ;;
     scene|web)
@@ -180,7 +148,7 @@ workshop_apply() {
       apply_scene "$dir" "$poster"
       ;;
     *)
-      omarchy-notification-send "Unsupported Workshop type (application)" -t 2500; return 1 ;;
+      omarchy-notification-send "Unsupported scene type" -t 2500; return 1 ;;
   esac
 }
 
@@ -188,7 +156,7 @@ workshop_apply() {
 # service; the poster becomes the static background underneath.
 apply_scene() {
   local dir="$1" poster="${2:-}" prev
-  workshop_is_item_dir "$dir" || return 1
+  scene_is_item_dir "$dir" || return 1
   [[ -L "$state_dir" ]] && return 1
   exec 9>"$transition_lock"
   flock -n 9 2>/dev/null || flock 9
@@ -221,9 +189,6 @@ play_scene_ipc() {
 
 # parse_lwe_properties — stdin: --list-properties text; stdout: JSON array
 # of {name, type, label, value, min, max, step, options[{label,value}], color}.
-# Accepts both the README format (Description:/Minimum value:/combolist
-# "label -> value"/"R: G: B:") and the shipping r6xx format (Text:/Min:/
-# combo "value = Label"/comma-separated color values).
 parse_lwe_properties() {
   awk '
     function flush() {
@@ -260,14 +225,13 @@ parse_lwe_properties() {
               elif .[1] == "color" and .[3] != "" then (.[3] | split(",") | map(gsub(" "; "")) | "R: \(.[0]) G: \(.[1]) B: \(.[2])")
               else null end)
     }]
-    # color values are not editable here; keep the swatch, drop the raw value
     | map(if .type == "color" then .value = null else . end)'
 }
 
-# workshop_properties <id> — scene properties merged with saved overrides.
-workshop_properties() {
+# scene_properties <id> — scene properties merged with saved overrides.
+scene_properties() {
   local id="$1" dir bin out saved
-  dir=$(workshop_item_dir "$id") || return 1
+  dir=$(scene_item_dir "$id") || return 1
   bin=$(lwe_bin) || return 1
   out=$(timeout 20 "$bin" --list-properties "$dir" 2>/dev/null) || true
   saved=$(jq -c --arg id "$id" '.sceneProperties[$id] // {}' "$user_config" 2>/dev/null) || saved='{}'
@@ -279,14 +243,14 @@ workshop_properties() {
 # passed as --set-property; values limited to plain numbers/words/colors.
 scene_prop_set() {
   local id="$1" name="$2" value="$3"
-  [[ $id =~ $WK_ID_RE && $name =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
+  [[ $id =~ $SCENE_ID_RE && $name =~ ^[A-Za-z0-9_]{1,64}$ ]] || return 1
   [[ $value =~ ^[A-Za-z0-9_.,\ -]{1,64}$ ]] || return 1
   save_config_filtered '.sceneProperties[$id][$n] = $v' --arg id "$id" --arg n "$name" --arg v "$value"
 }
 
 scene_prop_reset() {
   local id="$1"
-  [[ $id =~ $WK_ID_RE ]] || return 1
+  [[ $id =~ $SCENE_ID_RE ]] || return 1
   save_config_filtered 'del(.sceneProperties[$id])' --arg id "$id"
 }
 
@@ -295,13 +259,18 @@ scene_prop_reset() {
 # doctor_json — environment checks as [{id, label, status, detail}]
 # (status: ok | warn | fail | info).
 doctor_json() {
-  local rows=() bin assets n roots items scenes svc tool
+  local rows=() bin assets n scenes svc tool
   add() { rows+=("$(jq -cn --arg id "$1" --arg label "$2" --arg status "$3" --arg detail "$4" \
     '{id:$id, label:$label, status:$status, detail:$detail}')"); }
-  for tool in jq curl ffmpeg vipsthumbnail; do
+  for tool in jq curl ffmpeg; do
     if command -v "$tool" >/dev/null 2>&1; then add "dep-$tool" "$tool" ok "$(command -v "$tool")"
     else add "dep-$tool" "$tool" fail "missing — install it with pacman"; fi
   done
+  if command -v magick >/dev/null 2>&1; then add dep-magick ImageMagick ok "$(command -v magick)"
+  elif command -v convert >/dev/null 2>&1; then add dep-magick ImageMagick ok "$(command -v convert) (legacy)"
+  else add dep-magick ImageMagick warn "missing — theme-color matching falls back to ffmpeg"; fi
+  if command -v vipsthumbnail >/dev/null 2>&1; then add dep-vips libvips ok "$(command -v vipsthumbnail)"
+  else add dep-vips libvips info "optional — thumbnails use ffmpeg/ImageMagick instead"; fi
   if jq empty "$user_config" >/dev/null 2>&1; then add config "Config" ok "$user_config"
   elif [[ -e $user_config ]]; then add config "Config" fail "invalid JSON: $user_config"
   else add config "Config" info "not created yet (defaults in use)"; fi
@@ -311,31 +280,21 @@ doctor_json() {
   n=$(build_playlist 2>/dev/null | wc -l)
   if (( n > 0 )); then add library "Library" ok "$n wallpapers"
   else add library "Library" warn "no wallpapers in ~/.config/omarchy/backgrounds/<theme>/"; fi
-  roots=$(workshop_roots | wc -l)
-  items=0; scenes=0
-  if (( roots > 0 )); then
-    items=$(workshop_list_json 2>/dev/null | jq 'length' 2>/dev/null || echo 0)
-    scenes=$(workshop_list_json 2>/dev/null | jq '[.[] | select(.kind == "scene" or .kind == "web")] | length' 2>/dev/null || echo 0)
-    add workshop "Steam Workshop" ok "$items local items ($scenes scenes/web) in $roots folder(s)"
-  else
-    add workshop "Steam Workshop" info "no local Workshop folder found"
-  fi
+  scenes=$(scene_list_json 2>/dev/null | jq '[.[] | select(.kind == "scene" or .kind == "web")] | length' 2>/dev/null || echo 0)
+  add scenes "Scene projects" info "$scenes scene/web project(s) in the library folders"
   if bin=$(lwe_bin 2>/dev/null); then
     add lwe "linux-wallpaperengine" ok "$bin"
     assets=$(cfg '.lweAssetsDir' '')
-    if [[ -n $assets && -d $assets ]] || compgen -G "$HOME/.local/share/Steam/steamapps/common/wallpaper_engine/assets" >/dev/null \
-       || compgen -G "$HOME/.steam/steam/steamapps/common/wallpaper_engine/assets" >/dev/null; then
-      add lwe-assets "Wallpaper Engine assets" ok "found"
+    if [[ -n $assets && -d $assets ]]; then
+      add lwe-assets "Wallpaper Engine assets" ok "$assets"
     else
-      add lwe-assets "Wallpaper Engine assets" warn "not found — install Wallpaper Engine in Steam or set lweAssetsDir"
+      add lwe-assets "Wallpaper Engine assets" info "optional — set lweAssetsDir if scenes render without assets"
     fi
   elif (( scenes > 0 )); then
-    add lwe "linux-wallpaperengine" warn "$scenes scenes need it — AUR: linux-wallpaperengine-git"
+    add lwe "linux-wallpaperengine" warn "$scenes scene(s) need it — AUR: linux-wallpaperengine-git"
   else
-    add lwe "linux-wallpaperengine" info "optional — only needed for scenes and web wallpapers"
+    add lwe "linux-wallpaperengine" info "optional — only needed for scene and web wallpapers"
   fi
-  if bin=$(steam_cmd 2>/dev/null); then add steamcmd "steamcmd" ok "$bin (user: $(cfg '.steamUser' '—'))"
-  else add steamcmd "steamcmd" info "optional — only needed to download from the Workshop"; fi
   if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || pgrep -x Hyprland >/dev/null 2>&1; then add hyprland "Hyprland" ok "running (fullscreen pause available)"
   else add hyprland "Hyprland" info "not detected — fullscreen pause disabled"; fi
   printf '%s\n' "${rows[@]}" | jq -s '.'
