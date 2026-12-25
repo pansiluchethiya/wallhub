@@ -14,10 +14,11 @@ Item {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || home + "/.local/state"
+  readonly property string cacheHome: Quickshell.env("XDG_CACHE_HOME") || home + "/.cache"
   // Resolved next to this file, so the plugin works whatever folder it
   // was installed into.
   readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("wallpaper-engine.sh")).replace(/^file:\/\//, ""))
-  readonly property string cleanupHelper: stateHome + "/omarchy/wallpaper-engine/cleanup"
+  readonly property string cleanupHelper: stateHome + "/omarchy/wallhub/cleanup"
   property string videoPath: ""
   property var readyScreens: ({})
   property int playGeneration: 0
@@ -29,38 +30,48 @@ Item {
   readonly property string allowedStatePrefix: home + "/.local/state/omarchy/current/theme/backgrounds/"
   readonly property string allowedSystemPrefix: "/usr/share/omarchy/"
   readonly property string allowedLocalSharePrefix: home + "/.local/share/omarchy/"
-  readonly property string allowedCachePrefix: home + "/.cache/omarchy/wallpaper-engine/online/"
+  readonly property string allowedCachePrefix: cacheHome + "/omarchy/wallhub/online/"
+  readonly property string allowedPluginPrefix: script.substring(0, script.lastIndexOf("/") + 1) + "starters/"
 
   // ---- battery/idle-aware playback pause ----
   // A video wallpaper otherwise decodes 24/7 regardless of whether anyone
   // can see it (locked screen, user away, on battery). This block pauses
   // the MediaPlayer — not the engine/rotation — when either condition is
   // active, and resumes it the moment the condition clears. Config comes
-  // from the same wallpaper-engine.json bash reads, kept in sync via a
+  // from the same wallhub.json bash reads, kept in sync via a
   // FileView watch, so this stays a "thin player" concern: bash still
   // owns what to show, this only decides whether to keep decoding it.
-  readonly property string userConfigPath: home + "/.config/omarchy/wallpaper-engine.json"
+  readonly property string userConfigPath: home + "/.config/omarchy/wallhub.json"
   property bool pauseOnBatteryCfg: false
   property bool pauseWhenIdleCfg: true
   property int idlePauseSecondsCfg: 120
   property bool muteVideosCfg: true
   property bool systemPaused: false
 
-  // ---- fullscreen pause + Workshop scenes ----
-  // sceneConfig mirrors the scene/fullscreen keys of wallpaper-engine.json
+  // ---- fullscreen pause + local scene projects ----
+  // sceneConfig mirrors the scene/fullscreen keys of wallhub.json
   // (pauseOnFullscreen, fullscreenIgnore[], sceneFps, lweBinary,
-  // lweAssetsDir, sceneProperties{id: {name: value}}).
+  // lweAssetsDir, sceneProperties{id: {name: value}}) plus libraryDirs[],
+  // the extra folders the library (pins and scenes) may live in.
   property var sceneConfig: ({ pauseOnFullscreen: true, fullscreenIgnore: [], sceneFps: 30,
-                               lweBinary: "", lweAssetsDir: "", sceneProperties: {} })
+                               lweBinary: "", lweAssetsDir: "", sceneProperties: {}, libraryDirs: [] })
   property string sceneConfigRaw: ""
-  // Workshop item dir rendered by linux-wallpaperengine ("" = none).
+  // Canonical extra library folders (from .libraryDirs).
+  property var libraryDirs: []
+  onLibraryDirsChanged: {
+    // Pins and scenes may point inside a newly added library folder: make
+    // every screen re-evaluate its source once the list arrives.
+    if (root.monitorConfigRaw !== "") root.playGeneration += 1
+    root.syncScene()
+  }
+  // Scene project dir rendered by linux-wallpaperengine ("" = none).
   property string scenePath: ""
   property bool sceneFrozen: false
   property int sceneCrashes: 0
   property string sceneCommandKey: ""
 
   // ---- per-monitor pins ----
-  // .monitors[{output: {file, fit}}] from wallpaper-engine.json: an output
+  // .monitors[{output: {file, fit}}] from wallhub.json: an output
   // with a pin shows that file (video or image) with its own fit mode,
   // every other output follows the global videoPath (or stays transparent
   // for system-drawn static images). monitorConfigRaw guards the reload so
@@ -81,6 +92,19 @@ Item {
     return validFitName(monitorConfig.imageFit)
   }
 
+  // isAllowedMediaPrefix — standard Omarchy wallpaper folders, the online
+  // download cache, or a configured library folder.
+  function isAllowedMediaPrefix(s) {
+    if (s.indexOf(allowedConfigPrefix) === 0 || s.indexOf(allowedStatePrefix) === 0
+        || s.indexOf(allowedSystemPrefix) === 0 || s.indexOf(allowedLocalSharePrefix) === 0
+        || s.indexOf(allowedCachePrefix) === 0 || s.indexOf(allowedPluginPrefix) === 0) return true
+    for (var i = 0; i < root.libraryDirs.length; i++) {
+      var d = String(root.libraryDirs[i] || "").replace(/\/+$/, "")
+      if (d !== "" && s.indexOf(d + "/") === 0) return true
+    }
+    return false
+  }
+
   function isValidImagePath(p) {
     if (!p) return false
     var s = String(p)
@@ -88,11 +112,7 @@ Item {
     if (s.indexOf("\n") !== -1 || s.indexOf("\t") !== -1 || s.indexOf("\0") !== -1) return false
     if (s.charAt(0) !== "/") return false
     if (s.indexOf("..") !== -1) return false
-    if (!(s.indexOf(allowedConfigPrefix) === 0 || s.indexOf(allowedStatePrefix) === 0
-          || s.indexOf(allowedSystemPrefix) === 0 || s.indexOf(allowedLocalSharePrefix) === 0
-          || s.indexOf(allowedCachePrefix) === 0)) {
-      return false
-    }
+    if (!root.isAllowedMediaPrefix(s)) return false
     var lower = s.toLowerCase()
     if (!(lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")
           || lower.endsWith(".gif") || lower.endsWith(".bmp") || lower.endsWith(".webp")))
@@ -132,8 +152,14 @@ Item {
     var s = String(p || "")
     if (s.length === 0 || s.length > maxVideoPathLen || s.charAt(0) !== "/") return false
     if (s.indexOf("..") !== -1 || s.indexOf("\n") !== -1 || s.indexOf("\t") !== -1) return false
-    return /\/steamapps\/workshop\/content\/431960\/[0-9]{3,20}$/.test(s)
-      || /\/steamapps\/common\/wallpaper_engine\/projects\/defaultprojects\/[A-Za-z0-9_]{1,64}$/.test(s)
+    // Scene project dirs live in the standard background folders or any
+    // configured library folder; the engine has already canonicalized them.
+    if (s.indexOf(allowedConfigPrefix) === 0 || s.indexOf(allowedStatePrefix) === 0) return true
+    for (var i = 0; i < root.libraryDirs.length; i++) {
+      var d = String(root.libraryDirs[i] || "").replace(/\/+$/, "")
+      if (d !== "" && s.indexOf(d + "/") === 0) return true
+    }
+    return false
   }
 
   // Outputs the scene covers: every screen without a per-monitor pin.
@@ -253,11 +279,7 @@ Item {
     if (s.indexOf("\n") !== -1 || s.indexOf("\t") !== -1 || s.indexOf("\0") !== -1) return false
     if (s.charAt(0) !== "/") return false
     if (s.indexOf("..") !== -1) return false
-    if (!(s.indexOf(allowedConfigPrefix) === 0 || s.indexOf(allowedStatePrefix) === 0
-          || s.indexOf(allowedSystemPrefix) === 0 || s.indexOf(allowedLocalSharePrefix) === 0
-          || s.indexOf(allowedCachePrefix) === 0)) {
-      return false
-    }
+    if (!root.isAllowedMediaPrefix(s)) return false
     var lower = s.toLowerCase()
     if (!(lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") || lower.endsWith(".mov") || lower.endsWith(".m4v")))
       return false
@@ -565,7 +587,7 @@ Item {
   Process {
     id: sceneConfigProc
     command: ["bash", "-c",
-      "jq -c '{pauseOnFullscreen: (.pauseOnFullscreen | if . == null then true else . end), fullscreenIgnore: ([.fullscreenIgnore[]? | strings] | .[0:32]), sceneFps: (.sceneFps // 30), lweBinary: (.lweBinary // \"\"), lweAssetsDir: (.lweAssetsDir // \"\"), sceneProperties: (.sceneProperties // {})}' \"$1\" 2>/dev/null || printf '{}'",
+      "jq -c '{pauseOnFullscreen: (.pauseOnFullscreen | if . == null then true else . end), fullscreenIgnore: ([.fullscreenIgnore[]? | strings] | .[0:32]), sceneFps: (.sceneFps // 30), lweBinary: (.lweBinary // \"\"), lweAssetsDir: (.lweAssetsDir // \"\"), sceneProperties: (.sceneProperties // {}), libraryDirs: ([.libraryDirs[]? | strings | select(startswith(\"/\"))] | .[0:64])}' \"$1\" 2>/dev/null || printf '{}'",
       "_", root.userConfigPath]
     stdout: StdioCollector {
       onStreamFinished: {
@@ -581,8 +603,10 @@ Item {
           sceneFps: d.sceneFps,
           lweBinary: typeof d.lweBinary === "string" && d.lweBinary.charAt(0) === "/" ? d.lweBinary : "",
           lweAssetsDir: typeof d.lweAssetsDir === "string" && d.lweAssetsDir.charAt(0) === "/" ? d.lweAssetsDir : "",
-          sceneProperties: (d.sceneProperties && typeof d.sceneProperties === "object") ? d.sceneProperties : {}
+          sceneProperties: (d.sceneProperties && typeof d.sceneProperties === "object") ? d.sceneProperties : {},
+          libraryDirs: Array.isArray(d.libraryDirs) ? d.libraryDirs : []
         })
+        root.libraryDirs = root.sceneConfig.libraryDirs
         root.syncScene()
         root.refreshFullscreen()
       }
@@ -673,7 +697,7 @@ Item {
   }
 
   IpcHandler {
-    target: "io.github.sebas200702.wallhub"
+    target: "io.github.pansiluchethiya.wallhub"
 
     function play(path: string, transitionMs: int): void { root.play(path, transitionMs) }
     function playSimple(path: string): void { root.play(path, 0) }

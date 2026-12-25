@@ -29,7 +29,7 @@ readonly history_state="$state_dir/history"
 readonly lastchange_state="$state_dir/last-change"
 readonly paused_state="$state_dir/paused"
 readonly current_state="$state_dir/current"
-# Workshop scene/web dir handed to linux-wallpaperengine (providers/scenes.sh).
+# Scene/web project dir handed to linux-wallpaperengine (providers/scenes.sh).
 readonly scene_state="$state_dir/scene"
 readonly online_meta="$state_dir/online-meta.tsv"
 readonly download_progress="$state_dir/download.progress"
@@ -236,10 +236,24 @@ ensure_config() {
       fi
     fi
   fi
+  # Backfill missing keys from the defaults without touching values the
+  # user already set (older configs and hand-edited files may predate a
+  # new key such as onlineWorkers or hoverPreviews).
+  if jq -e 'type == "object" and has("intervalMinutes") and has("mode") and has("libraryDirs") and has("onlineWorkers")' "$user_config" >/dev/null 2>&1; then
+    :
+  else
+    local ntmp
+    ntmp=$(mktemp -p "$(dirname "$user_config")" .wallhub-normalize.XXXXXX) || return 1
+    if jq -s '.[0] as $d | .[1] as $c | $c * ($d | with_entries(select(.key as $k | $c | has($k) | not)))' <(default_config_json) "$user_config" >"$ntmp" 2>/dev/null \
+        && jq -e 'type == "object"' "$ntmp" >/dev/null 2>&1; then
+      chmod 0600 "$ntmp" 2>/dev/null || true
+      mv -f "$ntmp" "$user_config"
+    else
+      rm -f "$ntmp"
+    fi
+  fi
   chmod 0600 "$user_config" 2>/dev/null || true
 }
-ensure_config
-
 atomic_write() {
   local dest="$1" content="$2" dir tmp
   dir=$(dirname "$dest")
@@ -381,6 +395,7 @@ validate_wallpaper_path() {
   local allowed3="/usr/share/omarchy/"
   local allowed4="$HOME/.local/share/omarchy/"
   local allowed5="$cache_dir/online/"
+  local allowed6="$plugin_dir/starters/"
   local extra_allowed=0 libdir clib
   while IFS= read -r libdir; do
     [[ -n $libdir && $libdir == /* ]] || continue
@@ -388,7 +403,7 @@ validate_wallpaper_path() {
     [[ $clib != "/" && $canon == "$clib/"* ]] && { extra_allowed=1; break; }
   done < <(jq -r '.libraryDirs[]? | strings' "$user_config" 2>/dev/null)
   if (( extra_allowed == 0 )) && [[ $canon != "$allowed1"* && $canon != "$allowed2"* && $canon != "$allowed2c"* \
-     && $canon != "$allowed3"* && $canon != "$allowed4"* && $canon != "$allowed5"* ]]; then
+     && $canon != "$allowed3"* && $canon != "$allowed4"* && $canon != "$allowed5"* && $canon != "$allowed6"* ]]; then
     return 1
   fi
   local sz
@@ -411,6 +426,8 @@ library_search_dirs() {
     [[ -n $d ]] || continue
     printf '%s\n' "$d"
   done < <(jq -r '.libraryDirs[]? | strings' "$user_config" 2>/dev/null)
+  # Starter wallpapers bundled in the plugin folder.
+  [[ -d "$plugin_dir/starters" && ! -L "$plugin_dir/starters" ]] && printf '%s\n' "$plugin_dir/starters"
 }
 
 build_playlist() {
@@ -1571,6 +1588,8 @@ default_config_json() {
   fi
 }
 
+ensure_config
+
 profiles_list_json() {
   local active="" f
   [[ -s $active_profile_state ]] && active=$(<"$active_profile_state")
@@ -1797,20 +1816,30 @@ hotkey_set() {
   combo=$(printf '%s' "$combo" | sed -E 's/[[:space:]]*\+[[:space:]]*/ + /g; s/[[:space:]]+/ /g')
   save_config_filtered '.hotkeys = ((.hotkeys // {}) + {($k): $v}) | .hotkeys.open = (.hotkeys.open // "SUPER + SHIFT + W") | .hotkeys.next = (.hotkeys.next // "SUPER + ALT + N")' --arg k "$key" --arg v "$combo" || return 1
   if [[ -f $f && ! -L $f ]]; then
+    local target=0
     if [[ $key == open ]]; then
-      pat='io\.github\.pansiluchethiya\.wallhub'
+      # Prefer the panel toggle/summon binding for this plugin over a
+      # picker binding that happens to mention the same plugin id.
+      target=$(awk '/io\.github\.pansiluchethiya\.wallhub/ && /toggle/ { print NR; exit }' "$f" 2>/dev/null)
+      [[ -n $target ]] || target=$(awk '/io\.github\.pansiluchethiya\.wallhub/ && !/picker/ { print NR; exit }' "$f" 2>/dev/null)
     else
-      pat='wallpaper-engine\.sh[[:space:]]+next'
+      target=$(awk '/wallpaper-engine\.sh[[:space:]]+next/ { print NR; exit }' "$f" 2>/dev/null)
     fi
-    if grep -qE "$pat" "$f" 2>/dev/null; then
+    if [[ -n $target ]]; then
       tmp=$(mktemp -p "$(dirname "$f")" .bindings.XXXXXX) || return 1
-      awk -v pat="$pat" -v combo="$combo" '
-        $0 ~ pat && !done && match($0, /"[^"]*"/) {
-          $0 = substr($0, 1, RSTART - 1) "\"" combo "\"" substr($0, RSTART + RLENGTH); done = 1
+      awk -v want="$target" -v combo="$combo" '
+        NR == want && match($0, /"[^"]*"/) {
+          $0 = substr($0, 1, RSTART - 1) "\"" combo "\"" substr($0, RSTART + RLENGTH)
         }
         { print }
       ' "$f" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
       if [[ -s $tmp ]]; then mv -f "$tmp" "$f" && updated=true; else rm -f "$tmp"; fi
+    fi
+    # No binding for this plugin yet (e.g. after forking upstream): add a
+    # panel toggle instead of silently ignoring the requested hotkey.
+    if [[ $key == open && $updated == false ]]; then
+      printf '\no.bind("%s", "WallHub", "omarchy-shell shell toggle io.github.pansiluchethiya.wallhub \"{\"}")\n' "$combo" >>"$f" || return 1
+      updated=true
     fi
   fi
   jq -n --arg k "$key" --arg v "$combo" --argjson u "$updated" '{key:$k, combo:$v, bindingsUpdated:$u}'

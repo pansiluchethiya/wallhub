@@ -1,24 +1,31 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Shapes
+import QtQuick.Controls
 import QtMultimedia
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import "icons/paths.js" as IconPaths
 
-// WallHub gallery: top bar with menus (playlists, settings), center grid
-// with search feedback, bottom action bar and a full-card preview.
-// Summoned with: omarchy-shell shell summon io.github.sebas200702.wallhub
+// WallHub gallery: top bar with navigation, library/online grid with search
+// feedback, bottom action bar, full-card preview, and a full-page Settings
+// panel with a category sidebar.
+// Summoned with: omarchy-shell shell summon io.github.pansiluchethiya.wallhub
 Item {
   id: root
 
   property var shell: null
   property var manifest: null
 
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
   property bool opened: false
-  // view: {section: "lib" | "playlist" | "online", name: playlistName, provider: wallhaven|moewalls|steam}
+  // page: "gallery" (always lands on the Library view) | "settings"
+  property string page: "gallery"
+  // view: {section: "lib" | "favorites" | "playlist" | "online", name: playlistName, provider: providerId}
   property var view: ({ section: "lib", name: "", provider: "" })
   property var items: []
   property string itemsSource: "" // lib | playlist:<name> | online:<provider>:<query>
@@ -27,16 +34,14 @@ Item {
   property string kindFilter: "all" // all | video | image | fav
   property string layoutMode: "grid" // grid | list
   property bool previewOpen: false   // full-card preview overlay
-  property bool propsOpen: false     // scene properties drawer inside the preview
-  property var sceneProps: []        // workshop-properties result for propsId
+  property bool propsOpen: false     // scene properties drawer
+  property var sceneProps: []        // scene-properties result for propsId
   property string propsId: ""
   property bool propsLoading: false
-  property var doctorRows: []        // doctor --json, loaded with the Ajustes menu
-  // Top-bar dropdown currently open: "" | "playlists" | "settings".
-  // Configuration lives in these menus; there are no side panels.
+  property var doctorRows: []        // doctor --json
+  // Top-bar dropdown currently open: "" | "playlists".
   property string openMenu: ""
   onOpenMenuChanged: {
-    if (root.openMenu === "settings" && root.opened) { root.loadMonitors(); root.loadDoctor() }
     if (root.openMenu === "") keyCatcher.forceActiveFocus()
   }
   // Wallhaven filter row starts expanded (discoverable) but collapses to
@@ -45,10 +50,6 @@ Item {
   property int searchPage: 1
   property bool searchHasMore: true
   property int searchTotal: -1 // provider result total, -1 when unknown
-  // Steam sign-in (one-time panel form): hides itself once the engine has
-  // a cached steamUser; the login child gets creds via env, never argv.
-  property bool steamBusy: false
-  readonly property bool steamSignedIn: !!(root.engine.config && root.engine.config.steamUser)
   property bool loading: false
   property string busyText: ""
   property int busySince: 0
@@ -82,14 +83,68 @@ Item {
   // ---- live download progress (`download-status` JSON) ----
   property bool applyingOnline: false
   property var download: ({ active: false, downloaded: 0, total: null, percent: null })
-  // ---- MoeWalls hover preview ----
+  // ---- hover preview ----
   property string hoverKey: ""
   property string previewKey: ""
   property string previewPath: ""
   property var previewCache: ({})
 
-  readonly property string pluginId: (manifest && manifest.id) || "io.github.sebas200702.wallhub"
+  // ---- pagination + persistent results cache ----
+  property int libraryLimit: 150
+  property int libraryTotal: -1
+  property var onlineCache: ({})          // provider -> { result, savedAt }
+  property var cacheQueue: []             // provider ids waiting on cacheProc
+  property string cachePendingProvider: ""
+  property bool cachePendingApply: false
+  property string cachedNotice: ""
+
+  // ---- Settings page ----
+  property string settingsSection: "library"
+  property string settingsSearch: ""
+  property var profiles: []
+  property string profileSelected: ""
+  property string profileNameInput: ""
+  property var themeColors: []
+  property var scenes: []
+  property var onlineStatus: ({ cacheBytes: 0, maxBytes: 0, files: 0 })
+  property string configNotice: ""
+  property string configError: ""
+  property string resetArmed: ""
+  property string exportConfigPath: "~/wallhub-backup.json"
+  property string importConfigPath: "~/wallhub-backup.json"
+  property string exportCollectionPath: "~/wallhub-export.md"
+  property string newLibraryDir: ""
+  property string newGithubRepo: ""
+  property string newGithubBranch: ""
+  property string newGithubPath: "/"
+  property string newCustomName: ""
+  property string newCustomUrl: ""
+  property string scheduleTimeInput: ""
+  property string schedulePickInput: ""
+  property string schedulePlaylistPick: ""
+  property string customEndpointsDraft: ""
+  property string githubReposDraft: ""
+  property bool settingsDraftsLoaded: false
+  property var maskedReveal: ({})
+  property var settingsNav: [
+    { id: "library", label: "Library & folders", icon: "layout-grid" },
+    { id: "rotation", label: "Rotation", icon: "rotate-cw" },
+    { id: "monitors", label: "Monitors", icon: "monitor" },
+    { id: "playback", label: "Playback & power", icon: "battery-charging" },
+    { id: "online", label: "Online sources", icon: "globe" },
+    { id: "schedules", label: "Schedules", icon: "clock" },
+    { id: "scenes", label: "Scenes", icon: "sparkles" },
+    { id: "advanced", label: "Advanced & backup", icon: "sliders-horizontal" },
+    { id: "diagnostics", label: "Diagnostics", icon: "stethoscope" },
+    { id: "about", label: "About", icon: "info" }
+  ]
+
+  readonly property string home: Quickshell.env("HOME") || ""
+  readonly property string configPath: home + "/.config/omarchy/wallhub.json"
+  readonly property string pluginId: (manifest && manifest.id) || "io.github.pansiluchethiya.wallhub"
   readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("wallpaper-engine.sh")).replace(/^file:\/\//, ""))
+  readonly property string startersPath: decodeURIComponent(String(Qt.resolvedUrl("starters")).replace(/^file:\/\//, ""))
+  readonly property var providerOrder: ["wallhaven", "moewalls", "github", "unsplash", "pexels", "pixabay"]
   // AniDev palette (Design System 01 · Color): near-black tonal surfaces,
   // one brand-blue signal. Text pairs follow its contrast audit: body text
   // never sits on brand-600; filled buttons use brand-700, accent text
@@ -157,22 +212,90 @@ Item {
     return c.activePlaylist || ""
   }
 
+  function providerLabel(provider) {
+    var id = String(provider || "")
+    if (id === "wallhaven") return "Wallhaven"
+    if (id === "moewalls") return "MoeWalls"
+    if (id === "github") return "GitHub"
+    if (id === "unsplash") return "Unsplash"
+    if (id === "pexels") return "Pexels"
+    if (id === "pixabay") return "Pixabay"
+    if (id.indexOf("custom:") === 0) {
+      var idx = parseInt(id.slice(7), 10)
+      var list = (root.engine.config && root.engine.config.customEndpoints) || []
+      var ep = list[idx]
+      return ep && ep.name ? String(ep.name) : strings.t("Custom API")
+    }
+    return strings.t("Online")
+  }
+
+  function customEndpoints() {
+    var c = root.engine.config || {}
+    return Array.isArray(c.customEndpoints) ? c.customEndpoints : []
+  }
+
+  function providerIds() {
+    var out = ["wallhaven", "moewalls", "github", "unsplash", "pexels", "pixabay"]
+    var list = root.customEndpoints()
+    for (var i = 0; i < list.length; i++) out.push("custom:" + i)
+    return out
+  }
+
+  function providerConfigured(provider) {
+    var c = root.engine.config || {}
+    if (provider === "wallhaven" || provider === "moewalls") return true
+    if (provider === "github") {
+      var gh = c.github || {}
+      return Array.isArray(gh.repos) && gh.repos.length > 0
+    }
+    if (provider === "unsplash" || provider === "pexels" || provider === "pixabay") {
+      var src = c[provider] || {}
+      return String(src.apiKey || "") !== ""
+    }
+    if (provider.indexOf("custom:") === 0) {
+      var idx = parseInt(provider.slice(7), 10)
+      return idx >= 0 && idx < root.customEndpoints().length
+    }
+    return false
+  }
+
+  function providerDisabledReason(provider) {
+    if (provider === "github") return strings.t("Add a repository in Settings → Online sources first")
+    if (provider === "unsplash" || provider === "pexels" || provider === "pixabay")
+      return strings.t("Add an API key in Settings → Online sources first")
+    return strings.t("Not configured")
+  }
+
+  function providerSearchHint(provider) {
+    if (provider === "wallhaven") return strings.t("Search Wallhaven… (e.g. mountains)")
+    if (provider === "moewalls") return strings.t("Search live wallpapers… (e.g. rain)")
+    if (provider === "github") return strings.t("Filter repository images… (e.g. aurora)")
+    if (provider === "unsplash") return strings.t("Search Unsplash… (e.g. forest)")
+    if (provider === "pexels") return strings.t("Search Pexels… (e.g. ocean)")
+    if (provider === "pixabay") return strings.t("Search Pixabay… (e.g. night)")
+    return strings.t("Search custom endpoint…")
+  }
+
+  function providerSearchPlaceholder(provider) {
+    if (provider === "wallhaven") return strings.t("Search Wallhaven… (e.g. mountains)")
+    if (provider === "moewalls") return strings.t("Search live wallpapers… (e.g. rain)")
+    if (provider === "github") return strings.t("Filter repository images… (e.g. aurora)")
+    if (provider === "unsplash") return strings.t("Search Unsplash… (e.g. forest)")
+    if (provider === "pexels") return strings.t("Search Pexels… (e.g. ocean)")
+    if (provider === "pixabay") return strings.t("Search Pixabay… (e.g. night)")
+    return strings.t("Search custom endpoint…")
+  }
+
   function viewTitle() {
     if (root.view.section === "playlist") return root.view.name
-    if (root.view.section === "favorites") return "Favorites"
-    if (root.view.section === "workshop") return "Steam Workshop"
-    if (root.view.section === "online") {
-      if (root.view.provider === "moewalls") return "Live — MoeWalls"
-      if (root.view.provider === "steam") return "Live — Steam"
-      return "Wallhaven"
-    }
-    return "Library"
+    if (root.view.section === "favorites") return strings.t("Favorites")
+    if (root.view.section === "online") return root.providerLabel(root.view.provider)
+    return strings.t("Library")
   }
 
   function viewSourceTag() {
     if (root.view.section === "playlist") return "playlist:" + root.view.name
     if (root.view.section === "favorites") return "favorites"
-    if (root.view.section === "workshop") return "workshop"
     if (root.view.section === "online") return "online:" + root.view.provider + ":" + root.query
     return "lib"
   }
@@ -215,15 +338,15 @@ Item {
   // attribution sidecar title, then a cleaned filename, then "Provider #id".
   function displayName(item) {
     if (!item) return ""
-    var junk = /\s*[-–|]\s*(moewalls|wallhaven|steam( workshop)?|wallpaper engine)\s*$/i
+    var junk = /\s*[-–|]\s*(moewalls|wallhaven|wallpaper engine)\s*$/i
     var a = item.attribution && item.attribution.title ? String(item.attribution.title) : ""
     a = a.replace(junk, "").replace(/\s+live wallpaper\s*$/i, "").trim()
     if (a !== "") return a
     var t = String(item.title || "").trim()
-    if (t !== "" && !/^(moe|stm|steam|wallhaven|wh|moewalls)$/i.test(t) && !/^\d+$/.test(t)
+    if (t !== "" && !/^(moe|wallhaven|wh|moewalls)$/i.test(t) && !/^\d+$/.test(t)
         && t.indexOf("/") === -1) return t.replace(junk, "").replace(/\s+live wallpaper\s*$/i, "")
     var base = String(item.key || "").split("/").pop().replace(/\.[^.]+$/, "")
-    var slug = base.replace(/^((moe|stm|wh)-)+/i, "")
+    var slug = base.replace(/^((moe|wh)-)+/i, "")
       .replace(/(-\d+)+$/, "")
       .replace(/-?(live-wallpaper|moewalls|wallpaper)(?=-|$)/gi, "")
       .replace(/^\d+-/, "")
@@ -239,16 +362,23 @@ Item {
     if (item.provider) return item.provider
     var base = String(item.key || "").split("/").pop()
     if (/^moe-/i.test(base)) return "moewalls"
-    if (/^stm-/i.test(base)) return "steam"
     if (/^wh-/i.test(base)) return "wallhaven"
+    if (/^gh-/i.test(base)) return "github"
     if (root.view.section === "online") return root.view.provider
     return ""
   }
 
   function sourceLabel(item) {
     var p = root.providerOf(item)
-    return p === "moewalls" ? "MoeWalls" : p === "steam" ? "Steam" : p === "wallhaven" ? "Wallhaven"
-      : p === "workshop" ? "Workshop" : p === "wallpaper-engine" ? "Wallpaper Engine" : "Local"
+    if (p === "moewalls") return "MoeWalls"
+    if (p === "wallhaven") return "Wallhaven"
+    if (p === "github") return "GitHub"
+    if (p === "unsplash") return "Unsplash"
+    if (p === "pexels") return "Pexels"
+    if (p === "pixabay") return "Pixabay"
+    if (p === "scene") return strings.t("Scene")
+    if (p.indexOf("custom") === 0) return strings.t("Custom API")
+    return strings.t("Local")
   }
 
   function pad2(n) { return n < 9 ? "0" + (n + 1) : String(n + 1) }
@@ -273,26 +403,25 @@ Item {
 
   function kindLabel(item) {
     if (!item) return ""
-    return item.kind === "video" ? "Animado" : item.kind === "scene" ? "Escena"
-      : item.kind === "web" ? "Web" : item.kind === "other" ? "App" : "Estático"
+    return item.kind === "video" ? strings.t("Animated") : item.kind === "scene" ? strings.t("Scene")
+      : item.kind === "web" ? strings.t("Web") : item.kind === "other" ? strings.t("App") : strings.t("Static")
   }
 
   function itemMeta(item) {
     if (!item) return ""
     return root.kindLabel(item) + "   ·   " + root.sourceLabel(item)
-      + (root.view.section === "online" ? "   ·   se descarga al aplicar" : "")
+      + (root.view.section === "online" ? "   ·   " + strings.t("downloads on apply") : "")
       + (item.playable === false ? "   ·   " + root.blockedReason(item) : "")
   }
 
-  // Why a Workshop item can't be applied (shown on cards and in the bar).
+  // Why an item can't be applied (shown on cards and in the bar).
   function blockedReason(item) {
     if (!item || item.playable !== false) return ""
-    return item.reason === "needs-lwe" ? "requiere linux-wallpaperengine" : "tipo no soportado"
+    return item.reason === "needs-lwe" ? strings.t("requires linux-wallpaperengine") : strings.t("unsupported type")
   }
 
-  readonly property bool isWorkshop: root.view.section === "workshop"
   // Actions that only make sense for wallpaper files on disk.
-  readonly property bool fileActions: root.view.section !== "online" && !root.isWorkshop
+  readonly property bool fileActions: root.view.section !== "online"
 
   function isPinnedHere(item) {
     var o = root.primaryOutput()
@@ -325,14 +454,19 @@ Item {
     if (!doctorProc.running) doctorProc.running = true
   }
 
-  function openProps() {
-    if (!root.selectedItem || root.selectedItem.kind !== "scene") return
-    root.propsId = String(root.selectedItem.workshopId)
+  function openPropsFor(sceneId) {
+    if (!sceneId) return
+    root.propsId = String(sceneId)
     root.sceneProps = []
     root.propsLoading = true
     root.propsOpen = true
-    propsProc.command = [root.script, "workshop-properties", root.propsId]
+    propsProc.command = [root.script, "scene-properties", root.propsId]
     propsProc.running = true
+  }
+
+  function openProps() {
+    if (!root.selectedItem || root.selectedItem.kind !== "scene") return
+    root.openPropsFor(root.selectedItem.sceneId)
   }
 
   // Saves one override; the service restarts the scene if it is showing.
@@ -379,6 +513,7 @@ Item {
     if (root.propsOpen) { root.propsOpen = false; return true }
     if (root.previewOpen) { root.previewOpen = false; return true }
     if (root.openMenu !== "") { root.openMenu = ""; return true }
+    if (root.page === "settings") { root.page = "gallery"; return true }
     return false
   }
 
@@ -387,10 +522,10 @@ Item {
     root.selectedItem = null
   }
 
-  // Headless diagnostic: omarchy-shell shell call io.github.sebas200702.wallhub debugState '{}'
+  // Headless diagnostic: omarchy-shell shell call io.github.pansiluchethiya.wallhub debugState '{}'
   // panelRev lets us verify from the CLI which revision of this file the
   // running shell actually loaded (bump on every Panel.qml change).
-  readonly property string panelRev: "2026-10-26-anidev-redesign"
+  readonly property string panelRev: "2026-12-25-wallhub-1.0.0"
   function debugState() {
     var pls = []
     try {
@@ -400,6 +535,9 @@ Item {
     return JSON.stringify({
       rev: root.panelRev,
       opened: root.opened,
+      page: root.page,
+      settingsSection: root.settingsSection,
+      profiles: root.profiles.length,
       view: root.view.section + "/" + (root.view.name || root.view.provider),
       items: root.items.length,
       itemsSource: root.itemsSource,
@@ -425,7 +563,7 @@ Item {
   }
 
   // Headless UI toggles for screenshot checks:
-  // omarchy-shell shell call io.github.sebas200702.wallhub debugUi '{"layout":"list","details":true}'
+  // omarchy-shell shell call io.github.pansiluchethiya.wallhub debugUi '{"layout":"list","details":true}'
   function debugUi(json) {
     var o = {}
     try { o = JSON.parse(String(json || "{}")) || {} } catch (e) {}
@@ -435,27 +573,56 @@ Item {
       if (o.select >= 0 && o.select < arr.length) root.highlightCell(arr[o.select])
     }
     if (o.layout === "grid" || o.layout === "list") root.layoutMode = o.layout
-    if (typeof o.menu === "string") root.openMenu = o.menu
+    if (o.menu === "settings") root.openSettings()
+    else if (typeof o.menu === "string") root.openMenu = o.menu
+    if (typeof o.page === "string") {
+      if (o.page === "settings") root.openSettings()
+      else root.page = "gallery"
+    }
+    if (typeof o.section === "string") root.settingsSection = o.section
+    if (typeof o.search === "string") root.settingsSearch = o.search
     if (typeof o.preview === "boolean") { if (o.preview) root.openPreview(); else root.previewOpen = false }
     return root.debugState()
   }
 
   function open(payloadJson) {
     console.log("WE-PANEL open() called, already opened=" + root.opened)
+    var payload = {}
+    try {
+      if (typeof payloadJson === "string" && payloadJson !== "") payload = JSON.parse(payloadJson) || {}
+      else if (payloadJson && typeof payloadJson === "object") payload = payloadJson
+    } catch (e) { payload = {} }
     root.opened = true
+    root.page = payload.page === "settings" ? "settings" : "gallery"
+    // The panel always lands on the local Library view (the bar widget's
+    // Settings menu item is the one way to ask for Settings directly).
+    root.view = ({ section: "lib", name: "", provider: "" })
+    root.items = []
+    root.itemsSource = ""
     root.notice = ""
     root.errorText = ""
+    root.cachedNotice = ""
+    root.configNotice = ""
+    root.configError = ""
+    root.query = ""
+    root.filterText = ""
     root.selectedKey = ""
     root.selectedItem = null
+    root.previewOpen = false
+    root.propsOpen = false
     root.selectMode = false
     root.openMenu = ""
     root.kindFilter = "all"
     root.marked = ({})
     root.markedCount = 0
+    root.libraryLimit = 150
+    root.libraryTotal = -1
+    root.settingsSearch = ""
+    root.resetArmed = ""
     // Boot through config first; the grid kicks off when config arrives
     // (see configProc), so the two requests never race each other.
     // Monitor pins load silently alongside (sidebar block fills in).
-    var s = root.startBusy("Loading…")
+    var s = root.startBusy(strings.t("Loading…"))
     configProc.command = [root.script, "config-get"]
     configProc.tag = s
     configProc.mode = "get-boot"
@@ -463,19 +630,88 @@ Item {
     configProc.reloadGrid = false
     configProc.running = true
     root.loadMonitors()
+    if (root.page === "settings") root.enterSettings()
+    else root.prefetchOnlineCaches()
     Qt.callLater(function() { if (root.opened) keyCatcher.forceActiveFocus() })
+  }
+
+  function openSettings() {
+    if (!root.opened) return
+    root.page = "settings"
+    root.openMenu = ""
+    root.previewOpen = false
+    root.propsOpen = false
+    root.selectMode = false
+    root.configNotice = ""
+    root.configError = ""
+    root.resetArmed = ""
+    root.enterSettings()
+    root.loadConfigSilent()
+    Qt.callLater(function() { if (root.page === "settings") keyCatcher.forceActiveFocus() })
+  }
+
+  function enterSettings() {
+    root.loadProfiles()
+    root.loadDoctor()
+    root.loadMonitors()
+    root.loadThemeColors()
+    root.loadOnlineStatus()
+    root.loadScenes()
+    root.syncSettingsDrafts()
+  }
+
+  // Text index used by the Settings search box: a section header shows
+  // while searching only if one of its rows matches. Row visibility uses
+  // the same title + keywords strings passed to SetRow.
+  readonly property var settingsCatalog: [
+    { section: "library", text: "Library & folders library folders include images include videos maximum video size hover previews theme color matching theme colors starter wallpapers" },
+    { section: "rotation", text: "Rotation rotation enabled interval minutes mode shuffle sequential transition fade milliseconds" },
+    { section: "monitors", text: "Monitors monitor pins fit crop stretch default fit" },
+    { section: "playback", text: "Playback & power pause on battery pause when idle idle seconds mute videos fullscreen pause ignored apps" },
+    { section: "online", text: "Online sources workers cache ttl cache size clear cache Wallhaven API key purity categories sorting resolution Unsplash Pexels Pixabay GitHub token repositories endpoint urls custom endpoints" },
+    { section: "schedules", text: "Schedules schedule time wallpaper playlist playlists per-playlist interval mode" },
+    { section: "scenes", text: "Scenes linux-wallpaperengine binary assets FPS scene properties projects apply" },
+    { section: "advanced", text: "Advanced & backup profiles profile save duplicate rename delete export import config reset all open config file hotkeys open panel next wallpaper" },
+    { section: "diagnostics", text: "Diagnostics doctor dependencies checks refresh export collection markdown json" },
+    { section: "about", text: "About WallHub version author license plugin id config path credits" }
+  ]
+
+  function settingVisible(section, text) {
+    var needle = root.settingsSearch.trim().toLowerCase()
+    if (needle === "") return section === root.settingsSection
+    return (section + " " + String(text || "")).toLowerCase().indexOf(needle) !== -1
+  }
+
+  function settingsNavLabel(id) {
+    for (var i = 0; i < root.settingsNav.length; i++)
+      if (root.settingsNav[i].id === id) return root.settingsNav[i].label
+    return strings.t("Settings")
+  }
+
+  function settingsSectionMatches(section) {
+    var needle = root.settingsSearch.trim().toLowerCase()
+    if (needle === "") return section === root.settingsSection
+    if (root.settingsCatalog.length === 0) return true
+    for (var i = 0; i < root.settingsCatalog.length; i++) {
+      var e = root.settingsCatalog[i]
+      if (e.section === section && (e.section + " " + e.text).toLowerCase().indexOf(needle) !== -1) return true
+    }
+    return false
   }
 
   function close() {
     console.log("WE-PANEL close() called")
     root.serial += 1
+    root.bgSerial += 1
     hoverTimer.stop()
-    var procs = [gridProc, searchProc, applyProc, configProc, downloadProc, previewProc, monitorsProc, monitorActProc]
+    var procs = [gridProc, searchProc, applyProc, configProc, downloadProc, previewProc, monitorsProc, monitorActProc,
+                 cacheProc, scenesProc, sceneApplyProc, profilesProc, profileActProc, onlineStatusProc, themeColorsProc, doctorProc, propsProc]
     for (var i = 0; i < procs.length; i++) {
       if (procs[i].running) procs[i].running = false
     }
     root.opened = false
     root.previewOpen = false
+    root.propsOpen = false
     root.openMenu = ""
     root.loading = false
     root.busyText = ""
@@ -505,7 +741,7 @@ Item {
     root.hoverKey = ""
     root.previewKey = ""
     root.previewPath = ""
-    root.notice = "Cancelled"
+    root.notice = strings.t("Cancelled")
   }
 
   function setView(section, name, provider) {
@@ -526,9 +762,11 @@ Item {
     root.hoverKey = ""
     root.previewKey = ""
     root.previewPath = ""
+    root.page = "gallery"
     root.view = ({ section: section, name: name || "", provider: provider || "" })
     root.errorText = ""
     root.notice = ""
+    root.cachedNotice = ""
     root.selectedKey = ""
     root.selectedItem = null
     root.selectMode = false
@@ -543,7 +781,18 @@ Item {
     root.searchPage = 1
     root.searchHasMore = true
     root.searchTotal = -1
-    if (section !== "online") runGrid()
+    root.libraryLimit = 150
+    root.libraryTotal = -1
+    if (section === "online") {
+      var p = provider || "wallhaven"
+      if (!root.providerConfigured(p)) {
+        root.notice = root.providerDisabledReason(p)
+      } else {
+        root.loadCachedResults(p, true)
+      }
+    } else {
+      runGrid()
+    }
   }
 
   function startBusy(text) {
@@ -558,14 +807,102 @@ Item {
 
   function runGrid() {
     var s = root.startBusy(root.view.section === "playlist"
-      ? "Loading playlist…" : root.view.section === "favorites"
-      ? "Loading favorites…" : root.isWorkshop ? "Leyendo Steam Workshop…" : "Loading library…")
+      ? strings.t("Loading playlist…") : root.view.section === "favorites"
+      ? strings.t("Loading favorites…") : strings.t("Loading library…"))
     var src = root.view.section === "playlist" ? root.view.name
       : root.view.section === "favorites" ? "__favorites__" : ""
-    gridProc.command = root.isWorkshop ? [root.script, "workshop-list"] : [root.script, "grid-local", "150", src]
+    gridProc.pendingTotal = -1
+    gridProc.command = [root.script, "grid-local", String(root.libraryLimit), src]
     gridProc.tag = s
     gridProc.wantSource = root.viewSourceTag()
     gridProc.running = true
+  }
+
+  function loadMoreLocal() {
+    if (root.loading || root.view.section === "online") return
+    root.libraryLimit = Math.min(1200, root.libraryLimit + 150)
+    root.runGrid()
+  }
+
+  // ---- persistent online results cache ----
+  function rememberLiveResults(provider, payload) {
+    if (!provider || !payload || !Array.isArray(payload.items)) return
+    var next = {}
+    for (var k in root.onlineCache) next[k] = root.onlineCache[k]
+    next[provider] = { savedAt: Math.floor(Date.now() / 1000), query: payload.query || root.query, result: payload }
+    root.onlineCache = next
+  }
+
+  function prefetchOnlineCaches() {
+    var ids = root.providerIds()
+    for (var i = 0; i < ids.length; i++) {
+      if (root.providerConfigured(ids[i])) root.loadCachedResults(ids[i], false)
+    }
+  }
+
+  function loadCachedResults(provider, apply) {
+    if (!provider) return
+    if (root.onlineCache[provider]) {
+      if (apply && root.view.section === "online" && root.view.provider === provider) {
+        root.applyCachedResults(provider, root.onlineCache[provider])
+      }
+      return
+    }
+    var q = root.cacheQueue.slice()
+    var found = false
+    for (var i = 0; i < q.length; i++) {
+      if (q[i].provider === provider) {
+        if (apply) q[i].apply = true
+        found = true
+      }
+    }
+    if (!found) q.push({ provider: provider, apply: apply === true })
+    root.cacheQueue = q
+    root.pumpCacheQueue()
+  }
+
+  function pumpCacheQueue() {
+    if (cacheProc.running || root.cacheQueue.length === 0) return
+    var item = root.cacheQueue[0]
+    root.cacheQueue = root.cacheQueue.slice(1)
+    cacheProc.wantProvider = item.provider
+    cacheProc.applyToView = item.apply === true
+    cacheProc.command = [root.script, "results-cache", item.provider]
+    cacheProc.running = true
+  }
+
+  function applyCachedResults(provider, entry) {
+    if (root.page !== "gallery" || root.view.section !== "online" || root.view.provider !== provider) return
+    if (root.itemsSource !== "" || root.loading || searchProc.running) return
+    var d = (entry && entry.result) || {}
+    var arr = Array.isArray(d.items) ? d.items : []
+    root.items = arr
+    root.query = d.query || ""
+    root.itemsSource = "online:" + provider + ":" + root.query
+    root.searchPage = d.page || 1
+    root.searchHasMore = d.hasMore === true
+    root.searchTotal = (typeof d.total === "number" && d.total >= 0) ? d.total : -1
+    root.selectedKey = ""
+    root.selectedItem = null
+    root.errorText = ""
+    root.notice = ""
+    var savedAt = d.savedAt || (entry && entry.savedAt) || 0
+    root.cachedNotice = savedAt > 0
+      ? strings.t("Showing cached results from %1").arg(root.formatTimestamp(savedAt))
+      : strings.t("Showing cached results")
+    root.loading = false
+    root.busyText = ""
+  }
+
+  function formatTimestamp(sec) {
+    if (!sec) return ""
+    var ms = Number(sec) * 1000
+    try {
+      if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+        return new Intl.DateTimeFormat(I18n.formatLocale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(ms))
+      }
+    } catch (e) {}
+    return new Date(ms).toLocaleString()
   }
 
   // Online search never invents a query: an empty box clears the results
@@ -595,8 +932,11 @@ Item {
     // background curl/ffprobe work — the serial tag already discards the
     // stale result, this also stops its network/CPU cost.
     if (searchProc.running) searchProc.running = false
-    var s = root.startBusy("Searching " + root.view.provider + "…")
+    var s = root.startBusy(strings.t("Searching %1…").arg(root.providerLabel(root.view.provider)))
     root.notice = ""
+    root.cachedNotice = ""
+    root.errorText = ""
+    searchProc.provider = root.view.provider
     searchProc.command = [root.script, "grid-search", root.view.provider, q]
     searchProc.tag = s
     searchProc.wantSource = "online:" + root.view.provider + ":" + q
@@ -609,8 +949,10 @@ Item {
     var q = root.query.trim()
     if (q === "") return
     var nextPage = root.searchPage + 1
-    var s = root.startBusy("Loading more…")
+    var s = root.startBusy(strings.t("Loading more…"))
     root.notice = ""
+    root.cachedNotice = ""
+    searchProc.provider = root.view.provider
     searchProc.command = [root.script, "grid-search", root.view.provider, "--page=" + nextPage, q]
     searchProc.tag = s
     searchProc.wantSource = "online:" + root.view.provider + ":" + q
@@ -739,31 +1081,29 @@ Item {
   function applySelected() {
     if (!root.selectedItem || root.loading) return
     if (root.selectedItem.playable === false) {
-      root.errorText = "No se puede aplicar: " + root.blockedReason(root.selectedItem) + " (ver Ajustes → Diagnóstico)"
+      root.errorText = strings.t("Cannot apply: %1 (see Settings → Diagnostics)").arg(root.blockedReason(root.selectedItem))
       return
     }
     var online = root.view.section === "online" || root.itemsSource.indexOf("online:") === 0
     var s = root.startBusy(online
-      ? "Downloading full quality… (up to a minute for video)"
-      : "Applying…")
+      ? strings.t("Downloading full quality… (up to a minute for video)")
+      : strings.t("Applying…"))
     root.notice = ""
     root.applyingOnline = online
     root.download = ({ active: false, downloaded: 0, total: null, percent: null })
     if (online)
       applyProc.command = [root.script, "apply-key", root.selectedItem.key]
-    else if (root.isWorkshop)
-      applyProc.command = [root.script, "workshop-apply", String(root.selectedItem.workshopId)]
     else
       applyProc.command = [root.script, "set", root.selectedItem.key]
     applyProc.tag = s
-    applyProc.pendingTitle = root.selectedItem.title || "wallpaper"
+    applyProc.pendingTitle = root.selectedItem.title || strings.t("wallpaper")
     applyProc.appliedPath = ""
     applyProc.running = true
   }
 
   function removeSelected() {
     if (!root.selectedItem || root.view.section !== "playlist" || root.loading) return
-    mutate(["playlist-remove", root.view.name, root.selectedItem.key], "Removed from " + root.view.name, true)
+    mutate(["playlist-remove", root.view.name, root.selectedItem.key], strings.t("Removed from %1").arg(root.view.name), true)
   }
 
   // Delete permanently removes the file from disk — arm on first click
@@ -778,7 +1118,7 @@ Item {
       root.confirmDeleteKey = ""
       root.selectedKey = ""
       root.selectedItem = null
-      mutate(["delete-file", key], "Deleted", true)
+      mutate(["delete-file", key], strings.t("Deleted"), true)
     } else {
       root.confirmDeleteKey = key
       confirmDeleteTimer.restart()
@@ -838,7 +1178,7 @@ Item {
       return
     }
     monitorActProc.isBackground = false
-    var s = root.startBusy("Saving…")
+    var s = root.startBusy(strings.t("Saving…"))
     monitorActProc.tag = s
     monitorActProc.command = [root.script].concat(args)
     monitorActProc.running = true
@@ -884,7 +1224,7 @@ Item {
   }
 
   function mutate(args, doneNotice, wantGridReload) {
-    var s = root.startBusy("Saving…")
+    var s = root.startBusy(strings.t("Saving…"))
     root.notice = ""
     configProc.command = [root.script].concat(args)
     configProc.tag = s
@@ -895,7 +1235,7 @@ Item {
   }
 
   function loadConfig() {
-    var s = root.startBusy("Loading…")
+    var s = root.startBusy(strings.t("Loading…"))
     configProc.command = [root.script, "config-get"]
     configProc.tag = s
     configProc.mode = "get"
@@ -916,30 +1256,335 @@ Item {
   }
 
   function setGlobal(key, value) {
-    var s = root.startBusy("Saving…")
+    var s = root.startBusy(strings.t("Saving…"))
+    root.configNotice = ""
+    root.configError = ""
     configProc.command = [root.script, "config-set", key, String(value)]
     configProc.tag = s
     configProc.mode = "refresh"
     configProc.doneNotice = ""
+    configProc.reloadGrid = key === "preferThemeColors" || key === "libraryDirs" || key === "includeImages" || key === "includeVideos" || key === "maxVideoBytes"
     configProc.running = true
   }
 
-  // Panel-side Steam sign-in: password + optional Guard code travel in the
-  // child's environment (owner-only under /proc — argv would be world-
-  // readable in ps), and steam_login feeds them to steamcmd's prompts.
-  function steamSignIn() {
-    if (root.steamBusy) return
-    if (steamUserInput.text.trim() === "" || steamPassInput.text === "") return
-    root.errorText = ""
-    root.notice = ""
-    root.steamBusy = true
-    steamLoginProc.failMsg = ""
-    steamLoginProc.environment = ({
-      WE_STEAM_PASS: steamPassInput.text,
-      WE_STEAM_CODE: steamGuardInput.text
-    })
-    steamLoginProc.command = [root.script, "steam-login", steamUserInput.text.trim()]
-    steamLoginProc.running = true
+  // ---- settings helpers (all writes go through wallpaper-engine.sh) ----
+  function cfgGet(path, fallback) {
+    var cur = root.engine.config || {}
+    var parts = String(path).split(".")
+    for (var i = 0; i < parts.length; i++) {
+      if (cur === null || cur === undefined) return fallback
+      cur = cur[parts[i]]
+    }
+    return (cur === undefined || cur === null) ? fallback : cur
+  }
+
+  function cfgBool(path, fallback) {
+    var v = root.cfgGet(path, fallback)
+    if (v === true || v === "true") return true
+    if (v === false || v === "false") return false
+    return fallback === true
+  }
+
+  function cfgText(path, fallback) {
+    var v = root.cfgGet(path, fallback)
+    return v === undefined || v === null ? (fallback || "") : String(v)
+  }
+
+  function flipBool(key, fallback) {
+    root.setGlobal(key, root.cfgBool(key, fallback) ? "false" : "true")
+  }
+
+  function clampNumber(v, lo, hi, fallback) {
+    var n = Number(v)
+    if (!isFinite(n)) n = Number(fallback)
+    if (!isFinite(n)) n = lo
+    n = Math.round(n)
+    return Math.max(lo, Math.min(hi, n))
+  }
+
+  function stepNumber(key, fallback, current, delta, lo, hi) {
+    var cur = Number(current)
+    if (!isFinite(cur)) cur = Number(fallback)
+    root.setGlobal(key, String(root.clampNumber(cur + delta, lo, hi, fallback)))
+  }
+
+  function setNumberField(key, fallback, text, lo, hi) {
+    var n = Number(String(text || "").trim())
+    if (!isFinite(n) || String(text || "").trim() === "") {
+      root.configError = strings.t("Enter a number between %1 and %2").arg(I18n.formatNumber(lo)).arg(I18n.formatNumber(hi))
+      return
+    }
+    root.setGlobal(key, String(root.clampNumber(n, lo, hi, fallback)))
+  }
+
+  function maskedValue(path, fallback) {
+    var reveal = root.maskedReveal[path] === true
+    if (reveal) return String(root.cfgGet(path, fallback))
+    return "••••••••"
+  }
+
+  function toggleMask(path) {
+    var next = {}
+    for (var k in root.maskedReveal) next[k] = root.maskedReveal[k]
+    next[path] = next[path] !== true
+    root.maskedReveal = next
+  }
+
+  function sectionAction(args, doneNotice, reloadGrid) {
+    var s = root.startBusy(strings.t("Saving…"))
+    root.configNotice = ""
+    root.configError = ""
+    configProc.command = [root.script].concat(args)
+    configProc.tag = s
+    configProc.mode = "refresh"
+    configProc.doneNotice = doneNotice || ""
+    configProc.reloadGrid = reloadGrid === true
+    configProc.running = true
+  }
+
+  function syncSettingsDrafts() {
+    root.customEndpointsDraft = JSON.stringify(root.cfgGet("customEndpoints", []))
+    root.githubReposDraft = JSON.stringify(root.cfgGet("github.repos", []))
+  }
+
+  function openConfigFile() {
+    if (root.home === "") return
+    Quickshell.execDetached(["xdg-open", root.configPath])
+  }
+
+  function armReset(section) {
+    if (root.resetArmed !== section) {
+      root.resetArmed = section
+      resetConfirmTimer.restart()
+      return
+    }
+    root.resetArmed = ""
+    resetConfirmTimer.stop()
+    var label = section === "all" ? strings.t("All settings reset to defaults") : strings.t("%1 reset to defaults").arg(section)
+    root.sectionAction(["config-reset", section], label, section === "all" || section === "library")
+  }
+
+  function exportConfigFile() {
+    var p = String(root.exportConfigPath || "").trim()
+    if (p === "") { root.configError = strings.t("Enter a destination path"); return }
+    root.sectionAction(["config-export", p], strings.t("Config exported to %1").arg(p), false)
+  }
+
+  function importConfigFile() {
+    var p = String(root.importConfigPath || "").trim()
+    if (p === "") { root.configError = strings.t("Enter a backup path"); return }
+    root.sectionAction(["config-import", p], strings.t("Config imported from %1").arg(p), true)
+  }
+
+  function exportCollectionFile(format) {
+    var p = String(root.exportCollectionPath || "").trim()
+    if (p === "") { root.configError = strings.t("Enter a destination path"); return }
+    root.sectionAction(["export", format, p], strings.t("Collection exported to %1").arg(p), false)
+  }
+
+  function setHotkey(key, combo) {
+    var c = String(combo || "").trim()
+    if (c === "") return
+    root.sectionAction(["hotkey-set", key, c], strings.t("Hotkey saved: %1").arg(c), false)
+  }
+
+  // ---- profiles ----
+  function loadProfiles() {
+    if (!profilesProc.running) profilesProc.running = true
+  }
+
+  function profileAction(args, doneNotice) {
+    root.configNotice = ""
+    root.configError = ""
+    root.startBusy(strings.t("Saving…"))
+    profileActProc.command = [root.script].concat(args)
+    profileActProc.doneNotice = doneNotice || ""
+    profileActProc.running = true
+  }
+
+  function saveProfile() {
+    var n = String(root.profileNameInput || "").trim()
+    if (n === "") { root.configError = strings.t("Enter a profile name first"); return }
+    root.profileAction(["profile-save", n], strings.t("Profile saved: %1").arg(n))
+  }
+
+  function loadProfile(name) {
+    if (!name) return
+    root.profileAction(["profile-load", name], strings.t("Profile applied: %1").arg(name))
+  }
+
+  function duplicateProfile() {
+    var src = root.profileSelected
+    var n = String(root.profileNameInput || "").trim()
+    if (!src) { root.configError = strings.t("Select a profile first"); return }
+    if (n === "") { root.configError = strings.t("Enter a profile name first"); return }
+    root.profileAction(["profile-duplicate", src, n], strings.t("Profile duplicated: %1").arg(n))
+  }
+
+  function renameProfile() {
+    var src = root.profileSelected
+    var n = String(root.profileNameInput || "").trim()
+    if (!src || src === "Default") { root.configError = strings.t("Default cannot be renamed"); return }
+    if (n === "") { root.configError = strings.t("Enter a profile name first"); return }
+    root.profileAction(["profile-rename", src, n], strings.t("Profile renamed to %1").arg(n))
+  }
+
+  function deleteProfile() {
+    var src = root.profileSelected
+    if (!src || src === "Default") { root.configError = strings.t("Default cannot be deleted"); return }
+    root.profileAction(["profile-delete", src], strings.t("Profile deleted: %1").arg(src))
+  }
+
+  // ---- theme colors, scenes, online cache status ----
+  function loadThemeColors() {
+    if (!themeColorsProc.running) themeColorsProc.running = true
+  }
+
+  function loadOnlineStatus() {
+    if (!onlineStatusProc.running) onlineStatusProc.running = true
+  }
+
+  function clearOnlineCache() {
+    root.sectionAction(["online-clear", "--all"], strings.t("Online cache cleared"), false)
+  }
+
+  function loadScenes() {
+    if (scenesProc.running) return
+    scenesProc.tag = ++root.bgSerial
+    scenesProc.command = [root.script, "scenes-list"]
+    scenesProc.running = true
+  }
+
+  function applyScene(scene) {
+    if (!scene || !scene.sceneId || root.loading) return
+    if (scene.playable === false) {
+      root.configError = strings.t("Scenes need linux-wallpaperengine — see Diagnostics")
+      return
+    }
+    var s = root.startBusy(strings.t("Applying scene…"))
+    root.configNotice = ""
+    root.configError = ""
+    sceneApplyProc.tag = s
+    sceneApplyProc.sceneTitle = scene.title || scene.sceneId
+    sceneApplyProc.command = [root.script, "scene-apply", String(scene.sceneId)]
+    sceneApplyProc.running = true
+  }
+
+  // ---- library folders ----
+  function addLibraryDir() {
+    var d = String(root.newLibraryDir || "").trim()
+    if (d === "") return
+    var list = root.cfgGet("libraryDirs", [])
+    if (!Array.isArray(list)) list = []
+    var next = list.slice()
+    next.push(d)
+    root.newLibraryDir = ""
+    root.setGlobal("libraryDirs", next.join(","))
+  }
+
+  function removeLibraryDir(dir) {
+    var list = root.cfgGet("libraryDirs", [])
+    if (!Array.isArray(list)) return
+    root.setGlobal("libraryDirs", list.filter(function(x) { return x !== dir }).join(","))
+  }
+
+  // ---- online source configuration ----
+  function addGithubRepo() {
+    var repo = String(root.newGithubRepo || "").trim()
+    if (repo === "") return
+    var list = root.cfgGet("github.repos", [])
+    if (!Array.isArray(list)) list = []
+    var next = list.slice()
+    next.push({ repo: repo, branch: String(root.newGithubBranch || "").trim(), path: String(root.newGithubPath || "/").trim() || "/" })
+    root.newGithubRepo = ""
+    root.newGithubBranch = ""
+    root.newGithubPath = "/"
+    root.setGlobal("github.repos", JSON.stringify(next))
+  }
+
+  function removeGithubRepo(idx) {
+    var list = root.cfgGet("github.repos", [])
+    if (!Array.isArray(list)) return
+    var next = list.slice()
+    next.splice(idx, 1)
+    root.setGlobal("github.repos", JSON.stringify(next))
+  }
+
+  function addCustomEndpoint() {
+    var url = String(root.newCustomUrl || "").trim()
+    if (url === "") { root.configError = strings.t("Enter the endpoint URL"); return }
+    var list = root.cfgGet("customEndpoints", [])
+    if (!Array.isArray(list)) list = []
+    var next = list.slice()
+    var name = String(root.newCustomName || "").trim() || strings.t("Custom API")
+    next.push({ name: name, url: url })
+    root.newCustomName = ""
+    root.newCustomUrl = ""
+    root.setGlobal("customEndpoints", JSON.stringify(next))
+  }
+
+  function removeCustomEndpoint(idx) {
+    var list = root.cfgGet("customEndpoints", [])
+    if (!Array.isArray(list)) return
+    var next = list.slice()
+    next.splice(idx, 1)
+    root.setGlobal("customEndpoints", JSON.stringify(next))
+  }
+
+  // ---- schedules ----
+  function addScheduleFromSettings() {
+    var t = String(root.scheduleTimeInput || "").trim()
+    var pick = String(root.schedulePickInput || "").trim()
+    var pl = String(root.schedulePlaylistPick || "").trim()
+    if (pl !== "" && pick === "") pick = "__next__"
+    if (t === "" || pick === "") { root.configError = strings.t("Enter a time (HH:MM) and a wallpaper or __next__"); return }
+    root.sectionAction(["schedule-add", t, pick, pl], strings.t("Schedule added: %1").arg(t), false)
+    root.scheduleTimeInput = ""
+    root.schedulePickInput = ""
+  }
+
+  function removeSchedule(schedule) {
+    if (!schedule) return
+    root.sectionAction(["schedule-remove", schedule.time, schedule.pick], strings.t("Schedule removed"), false)
+  }
+
+  function removePlaylistFromSettings(name) {
+    root.sectionAction(["playlist-delete", name], strings.t("Playlist deleted"), true)
+  }
+
+  function createPlaylistFromSettings() {
+    var n = String(root.newPlaylistName || "").trim()
+    if (n === "") { root.configError = strings.t("Name the playlist first"); return }
+    root.newPlaylistName = ""
+    root.sectionAction(["playlist-create", n], strings.t("Playlist created: %1").arg(n), false)
+  }
+
+  function cyclePlaylistPick() {
+    var names = [""]
+    var pls = root.playlists()
+    for (var i = 0; i < pls.length; i++) names.push(String(pls[i].name))
+    var idx = names.indexOf(root.schedulePlaylistPick)
+    root.schedulePlaylistPick = names[(idx + 1) % names.length]
+  }
+
+  function playlistStepInterval(name, delta) {
+    var pls = root.playlists()
+    for (var i = 0; i < pls.length; i++) {
+      if (pls[i].name !== name) continue
+      var cur = parseInt(pls[i].intervalMinutes, 10) || 10
+      var next = Math.max(1, Math.min(1440, cur + delta))
+      root.mutate(["playlist-interval", name, String(next)], "", false)
+      return
+    }
+  }
+
+  function playlistSetMode(name, mode) {
+    root.mutate(["playlist-mode", name, mode], "", false)
+  }
+
+  function playlistSetActive(name) {
+    var target = root.activePlaylist() === name ? "__all__" : name
+    root.mutate(["playlist-activate", target], "", false)
   }
 
   // ---- Playback settings (config-backed, wallpaper-engine.sh validates) ----
@@ -1130,16 +1775,6 @@ Item {
     for (var i = 0; i < root.items.length; i++) {
       var it = root.items[i]
       if (it) it.current = (it.key === path)
-      next.push(it)
-    }
-    root.items = next
-  }
-
-  function markCurrentWorkshop(key) {
-    var next = []
-    for (var i = 0; i < root.items.length; i++) {
-      var it = root.items[i]
-      if (it) it.current = (it.key === key)
       next.push(it)
     }
     root.items = next
@@ -1623,17 +2258,18 @@ Item {
     }
   }
 
-  // Filter chip: "Animados · 18". Selected fills with brand-700.
+  // Filter chip: "Animated · 18". Selected fills with brand-700.
   component Chip: Rectangle {
     id: chip
     required property string label
     property int count: -1
     property bool selected: false
+    property bool enabled: true
     signal clicked
     implicitHeight: 40
     implicitWidth: chipRow.implicitWidth + 38
     radius: 0
-    color: chip.selected ? root.accentFill : chipHover.hovered ? root.hoverFill : "transparent"
+    color: chip.enabled ? (chip.selected ? root.accentFill : chipHover.hovered ? root.hoverFill : "transparent") : "#141414"
     border.width: chip.activeFocus ? 2 : (chip.selected ? 0 : 1)
     border.color: chip.activeFocus ? root.accentText : chipHover.hovered ? root.strongLine : root.cardBorder
     focusPolicy: Qt.StrongFocus
@@ -1663,8 +2299,9 @@ Item {
     }
     MouseArea {
       anchors.fill: parent
-      cursorShape: Qt.PointingHandCursor
-      onClicked: { chip.forceActiveFocus(); chip.clicked() }
+      enabled: chip.enabled
+      cursorShape: chip.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: { chip.forceActiveFocus(); if (chip.enabled) chip.clicked() }
     }
   }
 
@@ -1758,6 +2395,69 @@ Item {
       enabled: stepper.enabled
       onClicked: stepper.stepped(1)
     }
+  }
+
+  // One settings row: label/description on the left, whatever control the
+  // caller puts in the default `control` slot on the right.
+  component SettingRow: Item {
+    id: setRow
+    required property string label
+    required property string hint
+    property bool enabled: true
+    default property alias control: setRowRight.data
+    implicitWidth: 780
+    implicitHeight: Math.max(42, hintText.implicitHeight + 30)
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 2
+      anchors.rightMargin: 2
+      spacing: 18
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 220
+        spacing: 1
+        Text {
+          text: setRow.label
+          color: setRow.enabled ? root.onScrim : root.onScrimFaint
+          font.family: root.fontFamily
+          font.pixelSize: 13
+          elide: Text.ElideRight
+        }
+        Text {
+          id: hintText
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: setRow.hint
+          color: root.onScrimFaint
+          font.family: root.fontFamily
+          font.pixelSize: 11
+        }
+      }
+
+      ColumnLayout {
+        id: setRowRight
+        Layout.preferredWidth: 280
+        Layout.maximumWidth: 340
+        Layout.fillHeight: true
+        spacing: 4
+        Layout.alignment: Qt.AlignVCenter
+        anchors.right: parent.right
+      }
+    }
+  }
+
+  // A compact section header used inside the settings content column.
+  component SettingsHeading: Label {
+    required property string text
+    property string subtitle: ""
+    implicitWidth: 760
+    font.family: root.displayFamily
+    font.pixelSize: 20
+    font.weight: Font.DemiBold
+    color: root.onScrim
   }
 
   Process {
@@ -1918,8 +2618,7 @@ Item {
         root.notice = "Applied: " + applyProc.pendingTitle
         var shadow = root.pinnedOutputsText()
         if (shadow !== "") root.notice += " — " + shadow + " keeps its pinned wallpaper (clear the pin in MONITORS to see this one)"
-        if (root.isWorkshop) root.markCurrentWorkshop(root.selectedKey)
-        else if (applyProc.appliedPath !== "" && root.view.section !== "online")
+        if (applyProc.appliedPath !== "" && root.view.section !== "online")
           root.markCurrentFile(applyProc.appliedPath)
         loadConfigSilent()
       } else {
@@ -2013,33 +2712,6 @@ Item {
         loadConfigSilent()
       } else if (root.errorText === "") {
         root.errorText = "Monitor action failed"
-      }
-    }
-  }
-
-  // One-time Steam sign-in from the panel form (see steamSignIn above).
-  Process {
-    id: steamLoginProc
-    property string failMsg: ""
-    stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var m = String(text || "").trim().split("\n").filter(function(l) { return l !== "" })
-        steamLoginProc.failMsg = m.length > 0 ? m[m.length - 1] : ""
-      }
-    }
-    onExited: function(code) {
-      root.steamBusy = false
-      if (!root.opened) return
-      if (code === 0) {
-        root.errorText = ""
-        root.notice = "Signed in to Steam — downloads enabled"
-        steamPassInput.text = ""
-        steamGuardInput.text = ""
-        loadConfigSilent()
-      } else {
-        root.errorText = steamLoginProc.failMsg !== "" ? steamLoginProc.failMsg : "Steam login failed"
       }
     }
   }
@@ -2187,6 +2859,144 @@ Item {
       }
     }
     onExited: function(code) { root.propsLoading = false }
+  }
+
+  // Persistent online results cache (page 1 of the last query per provider).
+  Process {
+    id: cacheProc
+    property string wantProvider: ""
+    property bool applyToView: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (!root.opened) return
+        var raw = String(text || "").trim()
+        if (raw === "" || raw === "null") return
+        var d = null
+        try { d = JSON.parse(raw) } catch (e) { d = null }
+        if (!d) return
+        if (cacheProc.applyToView && root.view.section === "online" && root.view.provider === cacheProc.wantProvider) {
+          root.applyCachedResults(cacheProc.wantProvider, { result: d, savedAt: d.savedAt })
+        }
+      }
+    }
+    onExited: function(code) {
+      if (!root.opened) return
+      if (code !== 0 && root.errorText === "") root.errorText = strings.t("Could not read the online results cache")
+    }
+  }
+
+  Process {
+    id: profilesProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var d = []
+        try { d = JSON.parse(String(text || "[]")) } catch (e) { d = [] }
+        root.profiles = Array.isArray(d) ? d : []
+      }
+    }
+  }
+
+  Process {
+    id: profileActProc
+    property string doneNotice: ""
+    stdout: StdioCollector { waitForEnd: true }
+    onExited: function(code) {
+      if (!root.opened) return
+      if (code === 0) {
+        root.notice = profileActProc.doneNotice
+        root.configNotice = ""
+        root.configError = ""
+      } else if (root.errorText === "") root.errorText = strings.t("Profile operation failed")
+      root.loadProfiles()
+      root.loadConfigSilent()
+    }
+  }
+
+  Process {
+    id: scenesProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var d = []
+        try { d = JSON.parse(String(text || "[]")) } catch (e) { d = [] }
+        root.scenes = Array.isArray(d) ? d : []
+      }
+    }
+  }
+
+  Process {
+    id: sceneApplyProc
+    property string sceneTitle: ""
+    stdout: StdioCollector { waitForEnd: true }
+    onExited: function(code) {
+      if (!root.opened) return
+      if (code === 0) {
+        root.notice = strings.t("Scene applied: %1").arg(sceneApplyProc.sceneTitle)
+        root.loadConfigSilent()
+      } else if (root.errorText === "") root.errorText = strings.t("Could not apply scene")
+    }
+  }
+
+  Process {
+    id: onlineStatusProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var d = null
+        try { d = JSON.parse(String(text || "{}")) } catch (e) { d = null }
+        if (d) root.onlineStatus = d
+      }
+    }
+  }
+
+  Process {
+    id: themeColorsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var d = []
+        try { d = JSON.parse(String(text || "[]")) } catch (e) { d = [] }
+        root.themeColors = Array.isArray(d) ? d : []
+      }
+    }
+  }
+
+  // Live config watcher: reload the Settings page when the file changes
+  // outside the panel (another shell, a script, an Omarchy theme switch).
+  FileView {
+    id: configWatcher
+    path: root.configPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      if (!root.opened) return
+      root.loadConfigSilent()
+      if (root.page === "settings") {
+        root.loadProfiles()
+        root.loadThemeColors()
+        root.loadOnlineStatus()
+        root.loadScenes()
+        root.syncSettingsDrafts()
+      }
+    }
+  }
+
+  // Library watcher: the background theme dir and bundled starters change
+  // when Omarchy switches themes; reload the visible grid once (not every
+  // second, and never while a foreground request owns the spinner).
+  FileView {
+    id: backgroundsWatcher
+    path: root.home + "/.local/state/omarchy/current/theme/backgrounds"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      if (!root.opened || root.loading) return
+      if (root.view.section === "online") return
+      root.itemsSource = ""
+      root.runGrid()
+    }
   }
 
   // Hover preview debounce: wait until the cursor settles on a cell.
@@ -2380,7 +3190,7 @@ Item {
                 Rectangle { Layout.leftMargin: 24; Layout.rightMargin: 10; width: 1; height: 26; color: root.cardBorder }
                 NavButton {
                   label: "BIBLIOTECA"
-                  selected: root.view.section === "lib" || root.isWorkshop
+                  selected: root.view.section === "lib"
                   onClicked: { root.openMenu = ""; root.setView("lib") }
                 }
                 NavButton {
@@ -2402,12 +3212,9 @@ Item {
                   onClicked: { root.openMenu = ""; root.setView("online", "", root.view.provider || "wallhaven") }
                 }
                 NavButton {
-                  label: "AJUSTES"
-                  id: settingsNav
-                  selected: root.openMenu === "settings"
-                  menu: true
-                  menuOpen: root.openMenu === "settings"
-                  onClicked: root.openMenu = root.openMenu === "settings" ? "" : "settings"
+                  label: "SETTINGS"
+                  selected: root.page === "settings"
+                  onClicked: { root.openMenu = ""; root.openSettings() }
                 }
                 Item { Layout.fillWidth: true }
 
@@ -2441,12 +3248,12 @@ Item {
                   width: 1; height: 26; color: root.cardBorder
                 }
 
-                // Rotation source; opens Ajustes (interval, mode, playback).
+                // Rotation source; opens Settings (interval, mode, playback).
                 Rectangle {
                   id: rotPill
                   Layout.preferredHeight: 36
                   Layout.preferredWidth: rotRow.implicitWidth + 24
-                  color: rotHover.hovered || root.openMenu === "settings" ? root.hoverFill : "transparent"
+                  color: rotHover.hovered ? root.hoverFill : "transparent"
                   HoverHandler { id: rotHover }
                   Row {
                     id: rotRow
@@ -2464,9 +3271,9 @@ Item {
                       textFormat: Text.PlainText
                       text: {
                         var st = (root.engine && root.engine.status) || {}
-                        if (st.paused) return "Rotación: En pausa"
+                        if (st.paused) return strings.t("Rotation: paused")
                         var ap = root.activePlaylist()
-                        return "Rotación: " + (ap !== "" ? ap : "Global")
+                        return strings.t("Rotation: %1").arg(ap !== "" ? ap : strings.t("Global"))
                       }
                       color: root.onScrimDim
                       font.family: root.fontFamily
@@ -2482,7 +3289,7 @@ Item {
                   MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.openMenu = root.openMenu === "settings" ? "" : "settings"
+                    onClicked: root.openSettings()
                   }
                 }
                 Rectangle { Layout.leftMargin: 12; Layout.rightMargin: 12; width: 1; height: 26; color: root.cardBorder }
@@ -2518,6 +3325,12 @@ Item {
               Layout.bottomMargin: 20
               spacing: 14
 
+              // Gallery (hidden on the full Settings page).
+              Item {
+                id: galleryContent
+                visible: root.page !== "settings"
+                anchors.fill: parent
+
               // ---- hero: eyebrow + display title (left) · search + chips (right) ----
               GridLayout {
                 Layout.fillWidth: true
@@ -2542,9 +3355,9 @@ Item {
                     Layout.fillWidth: true
                     textFormat: Text.StyledText
                     text: {
-                      var t = root.view.section === "lib" ? "TU ESCRITORIO, A TU MANERA"
-                        : root.view.section === "favorites" ? "TUS FAVORITOS"
-                        : root.view.section === "online" ? "DESCUBRE NUEVOS FONDOS"
+                      var t = root.view.section === "lib" ? "YOUR DESKTOP, YOUR WAY"
+                        : root.view.section === "favorites" ? "YOUR FAVORITES"
+                        : root.view.section === "online" ? "DISCOVER NEW WALLPAPERS"
                         : String(root.viewTitle()).toUpperCase()
                       t = t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
                       return t + "<font color=\"" + root.accent + "\">.</font>"
@@ -2562,7 +3375,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 18
                     Text {
-                      text: root.filteredItems().length + (root.filteredItems().length === 1 ? " FONDO" : " FONDOS")
+                      text: root.filteredItems().length + (root.filteredItems().length === 1 ? " wallpaper" : " wallpapers")
                       color: root.accentText
                       font.family: root.displayFamily
                       font.pixelSize: 15
@@ -2661,12 +3474,8 @@ Item {
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: root.view.section === "online"
-                          ? (root.view.provider === "wallhaven"
-                            ? "Buscar en Wallhaven… (ej. montañas)"
-                            : root.view.provider === "steam"
-                            ? "Buscar en Steam Workshop… (ej. cyberpunk)"
-                            : "Buscar fondos animados… (ej. frieren)")
-                          : "Buscar fondos, fuentes, nombres…"
+                          ? root.providerSearchPlaceholder(root.view.provider)
+                          : strings.t("Search wallpapers, sources, names…")
                         color: root.onScrimFaint
                         font.family: root.fontFamily
                         font.pixelSize: 13
@@ -2720,64 +3529,47 @@ Item {
 
                     Chip {
                       visible: root.view.section !== "online"
-                      label: "Todos"
+                      label: strings.t("All")
                       count: root.items.length
                       selected: root.kindFilter === "all"
                       onClicked: root.kindFilter = "all"
                     }
                     Chip {
                       visible: root.view.section !== "online"
-                      label: "Animados"
+                      label: strings.t("Animated")
                       count: root.countWhere("video")
                       selected: root.kindFilter === "video"
                       onClicked: root.kindFilter = "video"
                     }
                     Chip {
-                      visible: root.view.section !== "online" && !root.isWorkshop
-                      label: "Estáticos"
+                      visible: root.view.section !== "online"
+                      label: strings.t("Static")
                       count: root.countWhere("image")
                       selected: root.kindFilter === "image"
                       onClicked: root.kindFilter = "image"
                     }
                     Chip {
-                      visible: root.isWorkshop
-                      label: "Escenas"
-                      count: root.countWhere("scene")
-                      selected: root.kindFilter === "scene"
-                      onClicked: root.kindFilter = "scene"
-                    }
-                    Chip {
                       visible: root.view.section !== "online" && root.view.section !== "favorites"
-                        && !root.isWorkshop && root.centerW > 1180
-                      label: "Favoritos"
+                        && root.centerW > 1180
+                      label: strings.t("Favorites")
                       count: root.countWhere("fav")
                       selected: root.kindFilter === "fav"
                       onClicked: root.kindFilter = "fav"
                     }
-                    // Local Steam Workshop library (no login needed).
-                    Chip {
-                      visible: root.view.section === "lib" || root.isWorkshop
-                      label: "Workshop"
-                      selected: root.isWorkshop
-                      onClicked: root.setView(root.isWorkshop ? "lib" : "workshop", "", "")
-                    }
-                    Chip {
-                      visible: root.view.section === "online"
-                      label: "Wallhaven"
-                      selected: root.view.provider === "wallhaven"
-                      onClicked: root.setView("online", "", "wallhaven")
-                    }
-                    Chip {
-                      visible: root.view.section === "online"
-                      label: "MoeWalls"
-                      selected: root.view.provider === "moewalls"
-                      onClicked: root.setView("online", "", "moewalls")
-                    }
-                    Chip {
-                      visible: root.view.section === "online"
-                      label: "Steam"
-                      selected: root.view.provider === "steam"
-                      onClicked: root.setView("online", "", "steam")
+                    // Online providers: Wallhaven/MoeWalls always work,
+                    // GitHub needs a repo, stock APIs need keys, custom
+                    // endpoints need an entry. Disabled chips explain why
+                    // via the search placeholder and the Online section.
+                    Repeater {
+                      model: root.providerIds()
+                      delegate: Chip {
+                        required property var modelData
+                        label: root.providerLabel(modelData)
+                        count: -1
+                        selected: root.view.provider === modelData
+                        enabled: root.providerConfigured(modelData)
+                        onClicked: root.setView("online", "", modelData)
+                      }
                     }
                     Item { Layout.fillWidth: true; visible: root.wideHero }
                     IconButton {
@@ -2817,147 +3609,16 @@ Item {
                 spacing: 8
                 Item { Layout.fillWidth: true }
                 ActionButton {
-                  label: root.activePlaylist() === root.view.name ? "Activa ✓" : "Activar rotación"
+                  label: root.activePlaylist() === root.view.name ? strings.t("Active ✓") : strings.t("Activate rotation")
                   enabled: root.activePlaylist() !== root.view.name && !root.loading
                   onClicked: root.activateViewingPlaylist()
                 }
                 ActionButton {
-                  label: root.confirmDeleteKey === "playlist:" + root.view.name ? "¿Confirmar borrado?" : "Borrar playlist"
+                  label: root.confirmDeleteKey === "playlist:" + root.view.name ? strings.t("Confirm delete?") : strings.t("Delete playlist")
                   danger: root.confirmDeleteKey === "playlist:" + root.view.name
                   enabled: !root.loading
                   onClicked: root.deleteViewingPlaylist()
                 }
-              }
-
-              // Steam sign-in — one-time; steamcmd caches the credentials
-              // so downloads work afterwards. Hidden once signed in.
-              RowLayout {
-                visible: root.view.section === "online" && root.view.provider === "steam"
-                  && !root.steamSignedIn
-                Layout.fillWidth: true
-                spacing: 6
-
-                Rectangle {
-                  Layout.fillWidth: true
-                  height: 34
-                  radius: Style.cornerRadius
-                  color: root.softFill
-                  border.width: steamUserInput.activeFocus ? 1 : 0
-                  border.color: root.accent
-
-                  TextInput {
-                    id: steamUserInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.onScrim
-                    selectionColor: root.accent
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                    text: (root.engine.config && root.engine.config.steamUser) || ""
-                    Keys.onReturnPressed: root.steamSignIn()
-                    Keys.onEnterPressed: root.steamSignIn()
-                  }
-                  Text {
-                    visible: steamUserInput.displayText === ""
-                    anchors.left: parent.left
-                    anchors.leftMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Steam user"
-                    color: root.onScrimFaint
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                  }
-                }
-
-                Rectangle {
-                  Layout.fillWidth: true
-                  height: 34
-                  radius: Style.cornerRadius
-                  color: root.softFill
-                  border.width: steamPassInput.activeFocus ? 1 : 0
-                  border.color: root.accent
-
-                  TextInput {
-                    id: steamPassInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.onScrim
-                    selectionColor: root.accent
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                    echoMode: TextInput.Password
-                    Keys.onReturnPressed: root.steamSignIn()
-                    Keys.onEnterPressed: root.steamSignIn()
-                  }
-                  Text {
-                    visible: steamPassInput.displayText === ""
-                    anchors.left: parent.left
-                    anchors.leftMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Password"
-                    color: root.onScrimFaint
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                  }
-                }
-
-                Rectangle {
-                  Layout.preferredWidth: 92
-                  Layout.fillWidth: false
-                  height: 34
-                  radius: Style.cornerRadius
-                  color: root.softFill
-                  border.width: steamGuardInput.activeFocus ? 1 : 0
-                  border.color: root.accent
-
-                  TextInput {
-                    id: steamGuardInput
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: root.onScrim
-                    selectionColor: root.accent
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                    Keys.onReturnPressed: root.steamSignIn()
-                    Keys.onEnterPressed: root.steamSignIn()
-                  }
-                  Text {
-                    visible: steamGuardInput.displayText === ""
-                    anchors.left: parent.left
-                    anchors.leftMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Guard code"
-                    color: root.onScrimFaint
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                  }
-                }
-
-                ActionButton {
-                  label: root.steamBusy ? "Signing in…" : "Sign in"
-                  primary: true
-                  enabled: !root.steamBusy && steamUserInput.displayText !== "" && steamPassInput.text !== ""
-                  onClicked: root.steamSignIn()
-                }
-              }
-
-              Text {
-                visible: root.view.section === "online" && root.view.provider === "steam"
-                  && !root.steamSignedIn
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
-                text: "One-time sign-in — your Steam account must own Wallpaper Engine. Guard code: Steam app or email."
-                color: root.onScrimFaint
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
               }
 
               // Wallhaven filters — config-backed (wallpaper-engine.sh
@@ -3264,7 +3925,7 @@ Item {
                           Text {
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
-                            text: modelData.kind === "scene" ? "ESCENA" : modelData.kind === "web" ? "WEB" : "LIVE"
+                            text: modelData.kind === "scene" ? strings.t("Scene") : modelData.kind === "web" ? strings.t("Web") : strings.t("Live")
                             color: root.onScrim
                             font.family: root.displayFamily
                             font.pixelSize: 12
@@ -3274,7 +3935,7 @@ Item {
                         }
                       }
 
-                      // Workshop item this machine can't render yet.
+                      // Item that can't render on this machine.
                       Rectangle {
                         visible: modelData.playable === false && !cell.listMode
                         anchors.top: parent.top
@@ -3293,7 +3954,7 @@ Item {
                           Text {
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
-                            text: modelData.reason === "needs-lwe" ? "REQUIERE LWE" : "NO SOPORTADO"
+                            text: modelData.reason === "needs-lwe" ? strings.t("Needs linux-wallpaperengine") : strings.t("Unsupported type")
                             color: "#f4d35e"
                             font.family: root.displayFamily
                             font.pixelSize: 11
@@ -3433,7 +4094,7 @@ Item {
                           anchors.verticalCenter: parent.verticalCenter
                           textFormat: Text.PlainText
                           text: cell.listMode
-                            ? root.sourceLabel(modelData) + "  ·  " + (modelData.kind === "video" ? "Animado" : "Estático")
+                            ? root.sourceLabel(modelData) + "  ·  " + root.kindLabel(modelData)
                             : root.sourceLabel(modelData)
                           color: root.onScrimFaint
                           font.family: root.fontFamily
@@ -3449,7 +4110,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         icon: "star"
                         filled: modelData.favorite === true
-                        tip: modelData.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
+                        tip: modelData.favorite ? strings.t("Remove from favorites") : strings.t("Add to favorites")
                         size: 34
                         flat: true
                         glyphColor: modelData.favorite ? root.accentText : root.onScrimDim
@@ -3474,7 +4135,7 @@ Item {
                         if (!cellHover.hovered) {
                           if (hoverTimer.running && hoverTimer.wantKey === modelData.key) hoverTimer.stop()
                           if (root.hoverKey === modelData.key) root.requestPreview("")
-                        } else if (modelData.preview) {
+                        } else if (modelData.preview && root.cfgBool("hoverPreviews", true)) {
                           hoverTimer.wantKey = modelData.key
                           hoverTimer.restart()
                         }
@@ -3494,10 +4155,18 @@ Item {
               }
 
               ActionButton {
+                visible: root.view.section !== "online" && root.items.length > 0
+                  && root.libraryLimit < 1200 && !root.loading
+                label: strings.t("Load more")
+                Layout.alignment: Qt.AlignHCenter
+                onClicked: root.loadMoreLocal()
+              }
+
+              ActionButton {
                 visible: root.view.section === "online" && root.items.length > 0 && root.searchHasMore
                 label: root.searchTotal >= 0
-                  ? ("Cargar más (" + root.items.length + " de " + root.searchTotal + ")")
-                  : "Cargar más"
+                  ? (strings.t("Load more (") + root.items.length + " " + strings.t("of") + " " + root.searchTotal + ")")
+                  : strings.t("Load more")
                 enabled: !root.loading
                 Layout.alignment: Qt.AlignHCenter
                 onClicked: root.loadMoreSearch()
@@ -3513,10 +4182,6 @@ Item {
                 text: root.view.section === "online"
                   ? (root.view.provider === "moewalls"
                     ? "Search to browse. Hover a LIVE result to preview — Apply downloads."
-                    : root.view.provider === "steam"
-                    ? (root.steamSignedIn
-                      ? "Search to browse — Apply downloads via steamcmd."
-                      : "Search to browse. Sign in above once — Apply downloads via steamcmd.")
                     : "Search to browse. Results download on Apply.")
                   : (root.filterText.trim() !== ""
                     ? "No wallpapers match this filter."
@@ -3572,7 +4237,7 @@ Item {
               }
 
               // ---- action bar for the selected wallpaper ----
-              // One labelled primary (Aplicar); every other action is an
+              // One labelled primary (Apply); every other action is an
               // icon with a hover label.
               Rectangle {
                 visible: root.selectedItem !== null && !root.selectMode
@@ -3673,7 +4338,7 @@ Item {
                     filled: !!(root.selectedItem && root.selectedItem.favorite)
                     size: 56
                     glyphColor: root.selectedItem && root.selectedItem.favorite ? root.accentText : root.onScrimDim
-                    tip: root.selectedItem && root.selectedItem.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
+                    tip: root.selectedItem && root.selectedItem.favorite ? strings.t("Remove from favorites") : strings.t("Add to favorites")
                     enabled: !root.loading
                     onClicked: root.toggleFavorite(root.selectedItem)
                   }
@@ -3684,8 +4349,8 @@ Item {
                     active: root.isPinnedHere(root.selectedItem)
                     size: 56
                     tip: root.isPinnedHere(root.selectedItem)
-                      ? "Soltar de " + (root.primaryOutput() || {}).name
-                      : "Fijar en " + (root.primaryOutput() || {}).name
+                      ? strings.t("Unpin from ") + (root.primaryOutput() || {}).name
+                      : strings.t("Pin to ") + (root.primaryOutput() || {}).name
                     enabled: !root.loading
                     onClicked: root.togglePin(root.selectedItem)
                   }
@@ -3697,7 +4362,7 @@ Item {
                     readonly property bool armed: root.confirmDeleteKey === (root.selectedItem ? root.selectedItem.key : "")
                     color: armed ? root.onScrimUrgent : "transparent"
                     glyphColor: armed ? root.onScrim : root.onScrimDim
-                    tip: armed ? "Pulsa otra vez para borrar del disco" : "Borrar del disco"
+                    tip: armed ? strings.t("Click again to delete from disk") : strings.t("Delete from disk")
                     enabled: !root.loading
                     onClicked: root.requestDelete()
                   }
@@ -3713,7 +4378,7 @@ Item {
                     flat: true
                     size: 40
                     glyphColor: root.onScrim
-                    tip: "Deseleccionar"
+                    tip: strings.t("Deselect")
                     onClicked: root.clearSelection()
                   }
                 }
@@ -3723,6 +4388,1412 @@ Item {
           }
           }
         }
+
+              }
+
+              // ============ SETTINGS PAGE (two-pane) ============
+              Item {
+                id: settingsPage
+                visible: root.page === "settings"
+                anchors.fill: parent
+
+                ColumnLayout {
+                  anchors.fill: parent
+                  spacing: 10
+
+                  // ---- header: title · search · live status · actions ----
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Text {
+                      text: "SETTINGS"
+                      color: root.onScrim
+                      font.family: root.displayFamily
+                      font.pixelSize: 22
+                      font.weight: Font.Bold
+                      Layout.preferredWidth: 180
+                    }
+                    Text {
+                      text: root.settingsSection === "about" ? strings.t("About WallHub")
+                        : root.settingsNavLabel(root.settingsSection)
+                      color: root.onScrimDim
+                      font.family: root.fontFamily
+                      font.pixelSize: 12
+                      elide: Text.ElideRight
+                    }
+                    Item { Layout.fillWidth: true }
+                    TextField {
+                      id: settingsSearchInput
+                      Layout.preferredWidth: 260
+                      Layout.preferredHeight: 34
+                      placeholderText: strings.t("Search settings…")
+                      text: root.settingsSearch
+                      onTextChanged: root.settingsSearch = text
+                      font.family: root.fontFamily
+                      font.pixelSize: 12
+                      backgroundColor: root.insetFill
+                      border.width: 1
+                      border.color: root.cardBorder
+                      padding.left: 10; padding.right: 10
+                    }
+                    ActionButton {
+                      label: strings.t("Open config")
+                      enabled: !root.loading
+                      onClicked: root.openConfigFile()
+                    }
+                    ActionButton {
+                      label: strings.t("Export config")
+                      enabled: !root.loading
+                      onClicked: root.exportConfigFile()
+                    }
+                    ActionButton {
+                      label: strings.t("Import config")
+                      enabled: !root.loading
+                      onClicked: root.importConfigFile()
+                    }
+                    IconButton {
+                      icon: "x"
+                      size: 34
+                      tip: strings.t("Back to library")
+                      onClicked: root.page = "gallery"
+                    }
+                  }
+
+                  // Live status header: what is actually active right now.
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 14
+                    Text {
+                      textFormat: Text.PlainText
+                      text: "Rotation: " + (((root.engine && root.engine.status) || {}).paused ? strings.t("paused") : strings.t("active"))
+                        + " · every " + root.contextInterval() + " min"
+                      color: root.onScrimDim
+                      font.family: root.fontFamily
+                      font.pixelSize: 11
+                    }
+                    Text {
+                      textFormat: Text.PlainText
+                      text: strings.t("Profile: %1").arg(root.cfgGet("activeProfile", "Default"))
+                      color: root.onScrimDim
+                      font.family: root.fontFamily
+                      font.pixelSize: 11
+                    }
+                    Text {
+                      textFormat: Text.PlainText
+                      text: strings.t("Online cache: %1 of %2 · %3 files")
+                        .arg(root.formatBytes(root.onlineStatus.cacheBytes || 0))
+                        .arg(root.formatBytes(root.onlineStatus.maxBytes || 0))
+                        .arg(String(root.onlineStatus.files || 0))
+                      color: root.onScrimDim
+                      font.family: root.fontFamily
+                      font.pixelSize: 11
+                    }
+                    Text {
+                      visible: root.configNotice !== ""
+                      text: root.configNotice
+                      color: "#7fb069"
+                      font.family: root.fontFamily
+                      font.pixelSize: 11
+                      elide: Text.ElideRight
+                    }
+                    Text {
+                      visible: root.configError !== ""
+                      text: root.configError
+                      color: root.onScrimUrgent
+                      font.family: root.fontFamily
+                      font.pixelSize: 11
+                      elide: Text.ElideRight
+                    }
+                    Item { Layout.fillWidth: true }
+                  }
+
+                  Rectangle { Layout.fillWidth: true; height: 1; color: root.hairline }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 14
+
+                    // ---- sidebar ----
+                    ColumnLayout {
+                      Layout.preferredWidth: 230
+                      Layout.maximumWidth: 260
+                      Layout.fillHeight: true
+                      spacing: 2
+
+                      Repeater {
+                        model: root.settingsNav
+                        delegate: Item {
+                          id: navItem
+                          required property var modelData
+                          Layout.fillWidth: true
+                          Layout.preferredHeight: 38
+                          Rectangle {
+                            anchors.fill: parent
+                            radius: 0
+                            color: navItem.selected ? root.overlayBg : "transparent"
+                          }
+                          Rectangle {
+                            visible: navItem.selected
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 3
+                            color: root.accent
+                          }
+                          RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            spacing: 10
+                            AnimIcon {
+                              anchors.verticalCenter: parent.verticalCenter
+                              name: navItem.modelData.icon
+                              size: 16
+                              color: navItem.selected ? root.accentText : root.onScrimDim
+                              hovered: navHover.hovered
+                            }
+                            HoverHandler { id: navHover }
+                            Text {
+                              anchors.verticalCenter: parent.verticalCenter
+                              textFormat: Text.PlainText
+                              text: navItem.modelData.label
+                              color: navItem.selected ? root.onScrim : root.onScrimDim
+                              font.family: root.fontFamily
+                              font.pixelSize: 12
+                              elide: Text.ElideRight
+                            }
+                          }
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.settingsSection = navItem.modelData.id
+                          }
+                        }
+                      }
+                      Item { Layout.fillHeight: true }
+                      Rectangle { width: parent.width; height: 1; color: root.hairline }
+                      Text {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: strings.t("Changes apply immediately. Reset restores a section to its defaults.")
+                        color: root.onScrimFaint
+                        font.family: root.fontFamily
+                        font.pixelSize: 10
+                      }
+                    }
+
+                    // ---- content ----
+                    Flickable {
+                      id: settingsFlick
+                      Layout.fillWidth: true
+                      Layout.fillHeight: true
+                      contentWidth: width
+                      contentHeight: contentCol.implicitHeight
+                      clip: true
+                      boundsBehavior: Flickable.StopAtBounds
+                      WheelHandler {
+                        onWheel: function(e) {
+                          var maxY = Math.max(0, settingsFlick.contentHeight - settingsFlick.height)
+                          settingsFlick.contentY = Math.max(0, Math.min(maxY, settingsFlick.contentY - e.angleDelta.y))
+                          e.accepted = true
+                        }
+                      }
+                      ColumnLayout {
+                        id: contentCol
+                        width: settingsFlick.width
+                        spacing: 12
+
+                        // ===== Library & folders =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("library")
+                          SettingsHeading { text: strings.t("Library & folders"); subtitle: strings.t("Where WallHub looks for wallpapers") }
+
+                          SettingRow {
+                            label: strings.t("Included folders")
+                            hint: strings.t("Current theme, all Omarchy themes, the online folder and any custom folders. Changes reload the library.")
+                            enabled: !root.loading
+                            control: ColumnLayout {
+                              spacing: 4
+                              Text {
+                                width: 340
+                                textFormat: Text.PlainText
+                                text: root.cfgGet("libraryDirs", []).length === 0
+                                  ? strings.t("Only the built-in folders.")
+                                  : root.cfgGet("libraryDirs", []).map(function(d) { return "• " + d }).join("\n")
+                                color: root.onScrimFaint
+                                font.family: root.fontFamily
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                              }
+                              RowLayout {
+                                spacing: 6
+                                TextField {
+                                  id: newLibraryDirInput
+                                  Layout.preferredWidth: 220
+                                  Layout.preferredHeight: 32
+                                  placeholderText: strings.t("Absolute folder path")
+                                  text: root.newLibraryDir
+                                  onTextChanged: root.newLibraryDir = text
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 12
+                                  backgroundColor: root.insetFill
+                                  border.width: 1
+                                  border.color: root.cardBorder
+                                  padding.left: 8
+                                }
+                                ActionButton {
+                                  label: strings.t("Add")
+                                  enabled: root.newLibraryDir.trim() !== "" && !root.loading
+                                  onClicked: root.addLibraryDir()
+                                }
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Include images")
+                            hint: strings.t("JPEG, PNG, GIF, BMP and WebP in the library.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "image"
+                              label: ""
+                              checked: root.cfgBool("includeImages", true)
+                              onToggled: root.setGlobal("includeImages", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Include videos")
+                            hint: strings.t("MP4, MKV, WebM, MOV and M4V.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "film"
+                              label: ""
+                              checked: root.cfgBool("includeVideos", true)
+                              onToggled: root.setGlobal("includeVideos", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Max video size")
+                            hint: strings.t("Files larger than this are skipped (0 = no limit).")
+                            enabled: !root.loading
+                            control: Stepper {
+                              valueText: root.formatBytes(root.cfgGet("maxVideoBytes", 524288000))
+                              enabled: !root.loading
+                              onStepped: function(d) {
+                                var v = parseInt(root.cfgGet("maxVideoBytes", 524288000), 10)
+                                root.setGlobal("maxVideoBytes", String(Math.max(0, Math.min(8 * 1024 * 1024 * 1024, v + d * 50 * 1024 * 1024))))
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Hover previews")
+                            hint: strings.t("Play a short preview when the cursor rests on an animated wallpaper.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "eye"
+                              label: ""
+                              checked: root.cfgBool("hoverPreviews", true)
+                              onToggled: root.setGlobal("hoverPreviews", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Theme-color matching")
+                            hint: strings.t("Sort rotation and online results by the colors of the active Omarchy theme.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "palette"
+                              label: ""
+                              checked: root.cfgBool("preferThemeColors", false)
+                              onToggled: root.setGlobal("preferThemeColors", checked ? "true" : "false")
+                            }
+                          }
+                        }
+
+                        // ===== Rotation =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("rotation")
+                          SettingsHeading { text: strings.t("Rotation"); subtitle: strings.t("Global rotation") }
+
+                          SettingRow {
+                            label: strings.t("Enabled")
+                            hint: strings.t("Turn the wallpaper engine off without deleting configuration.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "play"
+                              label: ""
+                              checked: root.cfgBool("enabled", true)
+                              onToggled: root.setGlobal("enabled", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Interval")
+                            hint: strings.t("Seconds between changes. Per-playlist intervals override this when that playlist is active.")
+                            enabled: !root.loading
+                            control: Stepper {
+                              valueText: String(root.cfgGet("intervalMinutes", 10)) + " min"
+                              enabled: !root.loading
+                              onStepped: function(d) {
+                                var v = parseInt(root.cfgGet("intervalMinutes", 10), 10) || 10
+                                root.setGlobal("intervalMinutes", String(Math.max(1, Math.min(1440, v + d * 10))))
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Mode")
+                            hint: strings.t("Shuffle avoids repeats; Sequential walks the library in order.")
+                            enabled: !root.loading
+                            control: Segmented {
+                              options: [
+                                { value: "shuffle", icon: "shuffle", tip: strings.t("Random") },
+                                { value: "sequential", icon: "list-ordered", tip: strings.t("In order") }
+                              ]
+                              current: root.cfgText("mode", "shuffle")
+                              enabled: !root.loading
+                              onPicked: function(v) { root.setMode(v) }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Transition")
+                            hint: strings.t("Cross-fade duration in milliseconds (0 = instant).")
+                            enabled: !root.loading
+                            control: Stepper {
+                              valueText: String(root.cfgGet("transitionMs", 420)) + " ms"
+                              enabled: !root.loading
+                              onStepped: function(d) {
+                                var v = parseInt(root.cfgGet("transitionMs", 420), 10) || 0
+                                root.setGlobal("transitionMs", String(Math.max(0, Math.min(4000, v + d * 100))))
+                              }
+                            }
+                          }
+                        }
+
+                        // ===== Monitors =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("monitors")
+                          SettingsHeading { text: strings.t("Monitors"); subtitle: strings.t("Per-output pins") }
+                          Text {
+                            width: 760
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: root.monitors.outputs.length === 0
+                              ? strings.t("No connected outputs reported yet.")
+                              : root.monitors.outputs.map(function(o) {
+                                  return o.name + " (" + (o.width || 0) + "×" + (o.height || 0) + "): "
+                                    + (o.file ? strings.t("pinned") : strings.t("follows rotation"))
+                                }).join("\n")
+                            color: root.onScrimFaint
+                            font.family: root.fontFamily
+                            font.pixelSize: 11
+                          }
+                          SettingRow {
+                            label: strings.t("Default fit")
+                            hint: strings.t("Used for outputs without a pin: crop, fit or stretch.")
+                            enabled: !root.loading
+                            control: Segmented {
+                              options: [
+                                { value: "crop", icon: "crop", tip: strings.t("Crop") },
+                                { value: "fit", icon: "scan", tip: strings.t("Fit") },
+                                { value: "stretch", icon: "expand", tip: strings.t("Stretch") }
+                              ]
+                              current: root.monitors.imageFit || "crop"
+                              enabled: !root.loading
+                              onPicked: function(v) { root.monitorAction(["config-set", "imageFit", v]) }
+                            }
+                          }
+                          Repeater {
+                            model: root.monitors.outputs
+                            delegate: SettingRow {
+                              label: modelData.name + " · " + (modelData.width || 0) + "×" + (modelData.height || 0)
+                              hint: modelData.file ? strings.t("Pinned wallpaper.") : strings.t("Follows the global rotation.")
+                              enabled: !root.loading
+                              visible: modelData.connected !== false
+                              control: RowLayout {
+                                spacing: 6
+                                Segmented {
+                                  options: [
+                                    { value: "crop", icon: "crop" },
+                                    { value: "fit", icon: "scan" },
+                                    { value: "stretch", icon: "expand" }
+                                  ]
+                                  current: modelData.fit || root.monitors.imageFit || "crop"
+                                  enabled: !root.loading
+                                  onPicked: function(v) { root.monitorAction(["monitor-fit", modelData.name, v]) }
+                                }
+                                IconButton {
+                                  icon: modelData.file ? "pin-off" : "pin"
+                                  size: 34
+                                  enabled: !root.loading
+                                  onClicked: root.monitorAction(modelData.file
+                                    ? ["monitor-clear", modelData.name]
+                                    : ["monitor-set", modelData.name, root.monitors.globalFile || ""])
+                                }
+                              }
+                            }
+                          }
+                        }
+
+                        // ===== Playback & power =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("playback")
+                          SettingsHeading { text: strings.t("Playback & power"); subtitle: strings.t("Pause rules for battery, idle and fullscreen") }
+                          SettingRow {
+                            label: strings.t("Pause on battery")
+                            hint: strings.t("Pause video playback while running on battery.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "battery-charging"
+                              label: ""
+                              checked: root.cfgBool("pauseOnBattery", false)
+                              onToggled: root.setGlobal("pauseOnBattery", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Pause when idle")
+                            hint: strings.t("Pause videos after a period of no input.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "moon"
+                              label: ""
+                              checked: root.cfgBool("pauseWhenIdle", true)
+                              onToggled: root.setGlobal("pauseWhenIdle", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Idle delay")
+                            hint: strings.t("Seconds of inactivity before pausing (10–3600).")
+                            enabled: !root.loading && root.cfgBool("pauseWhenIdle", true)
+                            control: Stepper {
+                              valueText: String(root.cfgGet("idlePauseSeconds", 120)) + " s"
+                              enabled: !root.loading && root.cfgBool("pauseWhenIdle", true)
+                              onStepped: function(d) {
+                                var v = parseInt(root.cfgGet("idlePauseSeconds", 120), 10) || 120
+                                root.setGlobal("idlePauseSeconds", String(Math.max(10, Math.min(3600, v + d * 30))))
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Mute videos")
+                            hint: strings.t("Mute online and local video playback.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "volume-x"
+                              label: ""
+                              checked: root.cfgBool("muteVideos", true)
+                              onToggled: root.setGlobal("muteVideos", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Pause on fullscreen")
+                            hint: strings.t("Pause while any app is fullscreen.")
+                            enabled: !root.loading
+                            control: MenuToggle {
+                              icon: "maximize"
+                              label: ""
+                              checked: root.cfgBool("pauseOnFullscreen", true)
+                              onToggled: root.setGlobal("pauseOnFullscreen", checked ? "true" : "false")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Fullscreen ignore list")
+                            hint: strings.t("Windows that should not pause rotation when fullscreen.")
+                            enabled: !root.loading
+                            control: TextInput {
+                              Layout.fillWidth: true
+                              Layout.preferredHeight: 32
+                              text: root.cfgGet("fullscreenIgnore", []).join(", ")
+                              onEditingFinished: root.setGlobal("fullscreenIgnore", text.split(",").map(function(x) { return x.trim() }).filter(function(x) { return x !== "" }))
+                              font.family: root.fontFamily
+                              font.pixelSize: 12
+                              backgroundColor: root.insetFill
+                              border.width: 1
+                              border.color: root.cardBorder
+                              padding.left: 8
+                            }
+                          }
+                        }
+
+                        // ===== Online sources =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("online")
+                          SettingsHeading { text: strings.t("Online sources"); subtitle: strings.t("Providers, results cache and requests") }
+                          SettingRow {
+                            label: strings.t("Worker pool")
+                            hint: strings.t("Concurrent downloads per online search (1–32).")
+                            enabled: !root.loading
+                            control: Stepper {
+                              valueText: String(root.cfgGet("onlineWorkers", 12))
+                              enabled: !root.loading
+                              onStepped: function(d) {
+                                var v = parseInt(root.cfgGet("onlineWorkers", 12), 10) || 12
+                                root.setGlobal("onlineWorkers", String(Math.max(1, Math.min(32, v + d))))
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Results cache TTL")
+                            hint: strings.t("Seconds a search result is restored on reopen (60–31536000).")
+                            enabled: !root.loading
+                            control: Stepper {
+                              valueText: String(root.cfgGet("onlineCacheTtlSeconds", 86400)) + " s"
+                              enabled: !root.loading
+                              onStepped: function(d) {
+                                var v = parseInt(root.cfgGet("onlineCacheTtlSeconds", 86400), 10) || 86400
+                                root.setGlobal("onlineCacheTtlSeconds", String(Math.max(60, Math.min(31536000, v + d * 3600))))
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Cache size limit")
+                            hint: strings.t("Maximum total bytes for cached online results.")
+                            enabled: !root.loading
+                            control: Stepper {
+                              valueText: root.formatBytes(root.cfgGet("onlineCacheMaxBytes", 536870912))
+                              enabled: !root.loading
+                              onStepped: function(d) {
+                                var v = parseInt(root.cfgGet("onlineCacheMaxBytes", 536870912), 10) || 536870912
+                                root.setGlobal("onlineCacheMaxBytes", String(Math.max(1048576, Math.min(16 * 1024 * 1024 * 1024, v + d * 64 * 1024 * 1024))))
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Clear cache")
+                            hint: strings.t("Delete every cached online result. The next search refetches.")
+                            enabled: !root.loading
+                            control: ActionButton {
+                              label: strings.t("Clear all")
+                              danger: true
+                              enabled: !root.loading
+                              onClicked: root.clearOnlineCache()
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Wallhaven")
+                            hint: strings.t("Categories " + (root.wallhavenCfg().categories || "111") + " · purity " + (root.wallhavenCfg().purity || "100") + " · sort " + (root.wallhavenCfg().sorting || "random") + " · min " + (root.wallhavenCfg().atleast || "any") + " · ratios " + (root.wallhavenCfg().ratios || "16x9") + ".")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              ActionButton { label: root.wallhavenPurityLabel(); enabled: !root.loading; onClicked: root.cycleWallhavenPurity() }
+                              ActionButton { label: root.wallhavenSortingLabel(); enabled: !root.loading; onClicked: root.cycleWallhavenSorting() }
+                              ActionButton { label: root.wallhavenResolutionLabel(); enabled: !root.loading; onClicked: root.cycleWallhavenResolution() }
+                              ActionButton {
+                                label: strings.t("General")
+                                enabled: !root.loading
+                                onClicked: root.toggleWallhavenCategory(0)
+                              }
+                              ActionButton {
+                                label: strings.t("Anime")
+                                enabled: !root.loading
+                                onClicked: root.toggleWallhavenCategory(1)
+                              }
+                              ActionButton {
+                                label: strings.t("People")
+                                enabled: !root.loading
+                                onClicked: root.toggleWallhavenCategory(2)
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("GitHub repositories")
+                            hint: strings.t("repo, optional branch and optional path (relative to repo root).")
+                            enabled: !root.loading
+                            control: ColumnLayout {
+                              spacing: 4
+                              Repeater {
+                                model: root.cfgGet("github.repos", [])
+                                delegate: RowLayout {
+                                  Layout.fillWidth: true
+                                  required property var modelData
+                                  Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: modelData.repo + (modelData.branch ? " @" + modelData.branch : "") + (modelData.path && modelData.path !== "/" ? " : " + modelData.path : "")
+                                    color: root.onScrimFaint
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                  }
+                                  IconButton {
+                                    icon: "trash-2"
+                                    size: 30
+                                    flat: true
+                                    enabled: !root.loading
+                                    onClicked: root.removeGithubRepo(index)
+                                  }
+                                }
+                              }
+                              RowLayout {
+                                spacing: 6
+                                TextField {
+                                  Layout.preferredWidth: 160
+                                  Layout.preferredHeight: 30
+                                  placeholderText: strings.t("owner/repo")
+                                  text: root.newGithubRepo
+                                  onTextChanged: root.newGithubRepo = text
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 12
+                                  backgroundColor: root.insetFill
+                                  border.width: 1
+                                  border.color: root.cardBorder
+                                  padding.left: 8
+                                }
+                                TextField {
+                                  Layout.preferredWidth: 90
+                                  Layout.preferredHeight: 30
+                                  placeholderText: strings.t("branch")
+                                  text: root.newGithubBranch
+                                  onTextChanged: root.newGithubBranch = text
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 12
+                                  backgroundColor: root.insetFill
+                                  border.width: 1
+                                  border.color: root.cardBorder
+                                  padding.left: 8
+                                }
+                                TextField {
+                                  Layout.preferredWidth: 110
+                                  Layout.preferredHeight: 30
+                                  placeholderText: strings.t("path")
+                                  text: root.newGithubPath
+                                  onTextChanged: root.newGithubPath = text
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 12
+                                  backgroundColor: root.insetFill
+                                  border.width: 1
+                                  border.color: root.cardBorder
+                                  padding.left: 8
+                                }
+                                ActionButton {
+                                  label: strings.t("Add")
+                                  enabled: root.newGithubRepo.trim() !== "" && !root.loading
+                                  onClicked: root.addGithubRepo()
+                                }
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("GitHub token")
+                            hint: strings.t("Optional token for private repositories or higher API rate limits.")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              Text {
+                                Layout.preferredWidth: 130
+                                textFormat: Text.PlainText
+                                text: root.maskedValue("github.token", "")
+                                color: root.onScrimFaint
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                              }
+                              IconButton {
+                                icon: root.maskedReveal["github.token"] === true ? "eye" : "eye-off"
+                                size: 30
+                                flat: true
+                                enabled: !root.loading
+                                onClicked: root.toggleMask("github.token")
+                              }
+                              TextField {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                text: root.cfgGet("github.token", "")
+                                onEditingFinished: root.setGlobal("github.token", text)
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Unsplash / Pexels / Pixabay")
+                            hint: strings.t("API keys are optional until configured. Disabled providers show a disabled chip.")
+                            enabled: !root.loading
+                            control: ColumnLayout {
+                              spacing: 4
+                              RowLayout {
+                                spacing: 6
+                                Text { textFormat: Text.PlainText; text: "Unsplash"; color: root.onScrimDim; font.family: root.fontFamily; font.pixelSize: 11; Layout.preferredWidth: 90 }
+                                Text {
+                                  textFormat: Text.PlainText
+                                  text: root.maskedValue("unsplash.apiKey", "") || strings.t("not set")
+                                  color: root.onScrimFaint
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 11
+                                }
+                                IconButton {
+                                  icon: root.maskedReveal["unsplash.apiKey"] === true ? "eye" : "eye-off"
+                                  size: 28
+                                  flat: true
+                                  enabled: !root.loading
+                                  onClicked: root.toggleMask("unsplash.apiKey")
+                                }
+                              }
+                              RowLayout {
+                                spacing: 6
+                                Text { textFormat: Text.PlainText; text: "Pexels"; color: root.onScrimDim; font.family: root.fontFamily; font.pixelSize: 11; Layout.preferredWidth: 90 }
+                                Text {
+                                  textFormat: Text.PlainText
+                                  text: root.maskedValue("pexels.apiKey", "") || strings.t("not set")
+                                  color: root.onScrimFaint
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 11
+                                }
+                                IconButton {
+                                  icon: root.maskedReveal["pexels.apiKey"] === true ? "eye" : "eye-off"
+                                  size: 28
+                                  flat: true
+                                  enabled: !root.loading
+                                  onClicked: root.toggleMask("pexels.apiKey")
+                                }
+                              }
+                              RowLayout {
+                                spacing: 6
+                                Text { textFormat: Text.PlainText; text: "Pixabay"; color: root.onScrimDim; font.family: root.fontFamily; font.pixelSize: 11; Layout.preferredWidth: 90 }
+                                Text {
+                                  textFormat: Text.PlainText
+                                  text: root.maskedValue("pixabay.apiKey", "") || strings.t("not set")
+                                  color: root.onScrimFaint
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 11
+                                }
+                                IconButton {
+                                  icon: root.maskedReveal["pixabay.apiKey"] === true ? "eye" : "eye-off"
+                                  size: 28
+                                  flat: true
+                                  enabled: !root.loading
+                                  onClicked: root.toggleMask("pixabay.apiKey")
+                                }
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Custom endpoints")
+                            hint: strings.t("JSON array of { name, url } objects. Endpoints that expect a query use the search field.")
+                            enabled: !root.loading
+                            control: ColumnLayout {
+                              spacing: 4
+                              Repeater {
+                                model: root.cfgGet("customEndpoints", [])
+                                delegate: RowLayout {
+                                  Layout.fillWidth: true
+                                  required property var modelData
+                                  Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: modelData.name + " — " + modelData.url
+                                    color: root.onScrimFaint
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                  }
+                                  IconButton {
+                                    icon: "trash-2"
+                                    size: 30
+                                    flat: true
+                                    enabled: !root.loading
+                                    onClicked: root.removeCustomEndpoint(index)
+                                  }
+                                }
+                              }
+                              RowLayout {
+                                spacing: 6
+                                TextField {
+                                  Layout.preferredWidth: 160
+                                  Layout.preferredHeight: 30
+                                  placeholderText: strings.t("Name")
+                                  text: root.newCustomName
+                                  onTextChanged: root.newCustomName = text
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 12
+                                  backgroundColor: root.insetFill
+                                  border.width: 1
+                                  border.color: root.cardBorder
+                                  padding.left: 8
+                                }
+                                TextField {
+                                  Layout.fillWidth: true
+                                  Layout.preferredHeight: 30
+                                  placeholderText: strings.t("https://api.example.com/search")
+                                  text: root.newCustomUrl
+                                  onTextChanged: root.newCustomUrl = text
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 12
+                                  backgroundColor: root.insetFill
+                                  border.width: 1
+                                  border.color: root.cardBorder
+                                  padding.left: 8
+                                }
+                                ActionButton {
+                                  label: strings.t("Add")
+                                  enabled: root.newCustomUrl.trim() !== "" && !root.loading
+                                  onClicked: root.addCustomEndpoint()
+                                }
+                              }
+                            }
+                          }
+                        }
+
+                        // ===== Schedules =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("schedules")
+                          SettingsHeading { text: strings.t("Schedules"); subtitle: strings.t("Wallpapers and playlists over time") }
+                          Repeater {
+                            model: root.cfgGet("schedules", [])
+                            delegate: SettingRow {
+                              label: String(modelData.time)
+                              hint: (modelData.playlist ? strings.t("Playlist: %1").arg(modelData.playlist) : strings.t("Wallpaper: %1").arg(root.displayName({ key: modelData.pick })))
+                              enabled: !root.loading
+                              control: IconButton {
+                                icon: "trash-2"
+                                size: 32
+                                flat: true
+                                enabled: !root.loading
+                                onClicked: root.removeSchedule(modelData.time, modelData.pick)
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Add schedule")
+                            hint: strings.t("HH:MM plus a wallpaper key or __next__ (with a playlist).")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              TextField {
+                                Layout.preferredWidth: 80
+                                Layout.preferredHeight: 32
+                                placeholderText: "HH:MM"
+                                text: root.scheduleTimeInput
+                                onTextChanged: root.scheduleTimeInput = text
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                              TextField {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
+                                placeholderText: strings.t("wallpaper key or __next__")
+                                text: root.schedulePickInput
+                                onTextChanged: root.schedulePickInput = text
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                              ComboBox {
+                                Layout.preferredWidth: 160
+                                Layout.preferredHeight: 32
+                                model: root.playlists()
+                                currentText: root.schedulePlaylistPick
+                                onActivated: root.schedulePlaylistPick = currentText
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                              }
+                              ActionButton {
+                                label: strings.t("Add")
+                                enabled: root.scheduleTimeInput.trim() !== "" && !root.loading
+                                onClicked: root.addScheduleFromSettings()
+                              }
+                            }
+                          }
+                        }
+
+                        // ===== Scenes =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("scenes")
+                          SettingsHeading { text: strings.t("Scenes"); subtitle: strings.t("linux-wallpaperengine projects") }
+                          SettingRow {
+                            label: strings.t("linux-wallpaperengine")
+                            hint: root.doctorStatus("lwe") === "ok"
+                              ? strings.t("Binary found.")
+                              : strings.t("Install linux-wallpaperengine (AUR: linux-wallpaperengine-git) to apply scenes and web backgrounds.")
+                            enabled: !root.loading
+                            control: IconButton {
+                              icon: root.doctorStatus("lwe") === "ok" ? "circle-check" : "triangle-alert"
+                              size: 34
+                              enabled: false
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Scene FPS")
+                            hint: strings.t("Render rate for scenes and web backgrounds (15/30/60).")
+                            enabled: !root.loading
+                            control: Segmented {
+                              options: [
+                                { value: 15, label: "15" },
+                                { value: 30, label: "30" },
+                                { value: 60, label: "60" }
+                              ]
+                              current: parseInt(root.cfgGet("sceneFps", 30), 10) || 30
+                              enabled: !root.loading
+                              onPicked: function(v) { root.setGlobal("sceneFps", v) }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("LWE assets directory")
+                            hint: strings.t("Optional folder with project assets.")
+                            enabled: !root.loading
+                            control: TextInput {
+                              Layout.fillWidth: true
+                              Layout.preferredHeight: 30
+                              text: root.cfgText("lweAssetsDir", "")
+                              onEditingFinished: root.setGlobal("lweAssetsDir", text)
+                              font.family: root.fontFamily
+                              font.pixelSize: 12
+                              backgroundColor: root.insetFill
+                              border.width: 1
+                              border.color: root.cardBorder
+                              padding.left: 8
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("linux-wallpaperengine binary")
+                            hint: strings.t("Path to the engine binary; leave empty to use the default.")
+                            enabled: !root.loading
+                            control: TextInput {
+                              Layout.fillWidth: true
+                              Layout.preferredHeight: 30
+                              text: root.cfgText("lweBinary", "")
+                              onEditingFinished: root.setGlobal("lweBinary", text)
+                              font.family: root.fontFamily
+                              font.pixelSize: 12
+                              backgroundColor: root.insetFill
+                              border.width: 1
+                              border.color: root.cardBorder
+                              padding.left: 8
+                            }
+                          }
+                          Repeater {
+                            model: root.scenes
+                            delegate: SettingRow {
+                              label: modelData.title || modelData.sceneId
+                              hint: (modelData.playable === false ? strings.t("Needs linux-wallpaperengine") : strings.t("Scene project")) + " · " + (modelData.kind === "web" ? strings.t("Web") : strings.t("Scene"))
+                              enabled: !root.loading && modelData.playable !== false
+                              control: ActionButton {
+                                label: strings.t("Apply")
+                                enabled: !root.loading && modelData.playable !== false
+                                onClicked: root.applyScene(modelData)
+                              }
+                            }
+                          }
+                        }
+
+                        // ===== Advanced & backup =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("advanced")
+                          SettingsHeading { text: strings.t("Advanced & backup"); subtitle: strings.t("Profiles, imports, resets and hotkeys") }
+
+                          SettingRow {
+                            label: strings.t("Profiles")
+                            hint: strings.t("Save the current config under a name, apply one, duplicate, rename or delete it. Default is built-in.")
+                            enabled: !root.loading
+                            control: ColumnLayout {
+                              spacing: 4
+                              RowLayout {
+                                spacing: 6
+                                Text {
+                                  textFormat: Text.PlainText
+                                  text: root.profileSelected || strings.t("Select a profile")
+                                  color: root.onScrimFaint
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 11
+                                  elide: Text.ElideRight
+                                  Layout.fillWidth: true
+                                }
+                              }
+                              RowLayout {
+                                spacing: 6
+                                TextField {
+                                  Layout.preferredWidth: 180
+                                  Layout.preferredHeight: 30
+                                  placeholderText: strings.t("Profile name")
+                                  text: root.profileNameInput
+                                  onTextChanged: root.profileNameInput = text
+                                  font.family: root.fontFamily
+                                  font.pixelSize: 12
+                                  backgroundColor: root.insetFill
+                                  border.width: 1
+                                  border.color: root.cardBorder
+                                  padding.left: 8
+                                }
+                                ActionButton {
+                                  label: strings.t("Save")
+                                  enabled: root.profileNameInput.trim() !== "" && !root.loading
+                                  onClicked: root.saveProfile()
+                                }
+                                ActionButton {
+                                  label: strings.t("Apply")
+                                  enabled: root.profileSelected !== "" && !root.loading
+                                  onClicked: root.loadProfile(root.profileSelected)
+                                }
+                                ActionButton {
+                                  label: strings.t("Duplicate")
+                                  enabled: root.profileSelected !== "" && root.profileNameInput.trim() !== "" && !root.loading
+                                  onClicked: root.duplicateProfile()
+                                }
+                                ActionButton {
+                                  label: strings.t("Rename")
+                                  enabled: root.profileSelected !== "" && root.profileNameInput.trim() !== "" && root.profileSelected !== "Default" && !root.loading
+                                  onClicked: root.renameProfile()
+                                }
+                                ActionButton {
+                                  label: strings.t("Delete")
+                                  danger: true
+                                  enabled: root.profileSelected !== "" && root.profileSelected !== "Default" && !root.loading
+                                  onClicked: root.deleteProfile()
+                                }
+                              }
+                              Repeater {
+                                model: root.profiles
+                                delegate: Item {
+                                  id: profileItem
+                                  required property var modelData
+                                  Layout.fillWidth: true
+                                  Layout.preferredHeight: 28
+                                  Rectangle {
+                                    anchors.fill: parent
+                                    color: root.profileSelected === profileItem.modelData.name ? root.overlayBg : "transparent"
+                                  }
+                                  Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 6
+                                    textFormat: Text.PlainText
+                                    text: profileItem.modelData.name + (profileItem.modelData.builtin ? " · " + strings.t("built-in") : "")
+                                    color: root.profileSelected === profileItem.modelData.name ? root.onScrim : root.onScrimDim
+                                    font.family: root.fontFamily
+                                    font.pixelSize: 11
+                                  }
+                                  MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: root.profileSelected = profileItem.modelData.name
+                                  }
+                                }
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Open config")
+                            hint: strings.t("Open the wallhub.json file in your default editor.")
+                            enabled: !root.loading
+                            control: ActionButton {
+                              label: strings.t("Open")
+                              enabled: !root.loading
+                              onClicked: root.openConfigFile()
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Export config")
+                            hint: strings.t("Write the current config to a JSON backup file.")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              TextField {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                text: root.exportConfigPath
+                                onTextChanged: root.exportConfigPath = text
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                              ActionButton {
+                                label: strings.t("Export")
+                                enabled: !root.loading
+                                onClicked: root.exportConfigFile()
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Import config")
+                            hint: strings.t("Replace the current config with a JSON backup.")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              TextField {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                text: root.importConfigPath
+                                onTextChanged: root.importConfigPath = text
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                              ActionButton {
+                                label: strings.t("Import")
+                                enabled: !root.loading
+                                onClicked: root.importConfigFile()
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Reset section")
+                            hint: strings.t("Restore a section to defaults (the confirmation is two clicks).")
+                            enabled: !root.loading
+                            control: ActionButton {
+                              label: root.resetArmed === root.settingsSection
+                                ? strings.t("Confirm reset")
+                                : strings.t("Reset section")
+                              danger: root.resetArmed === root.settingsSection
+                              enabled: !root.loading
+                              onClicked: root.armReset(root.settingsSection)
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Reset all")
+                            hint: strings.t("Restore the complete configuration to defaults.")
+                            enabled: !root.loading
+                            control: ActionButton {
+                              label: root.resetArmed === "all" ? strings.t("Confirm reset all") : strings.t("Reset all")
+                              danger: root.resetArmed === "all"
+                              enabled: !root.loading
+                              onClicked: root.armReset("all")
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Export collection")
+                            hint: strings.t("Write the current library/playlists/favorites collection as Markdown or JSON.")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              ComboBox {
+                                Layout.preferredWidth: 90
+                                Layout.preferredHeight: 30
+                                model: ["md", "json"]
+                                currentText: root.exportCollectionPath.endsWith(".json") ? "json" : "md"
+                                onActivated: root.exportCollectionPath = root.exportCollectionPath.replace(/\.(md|json)$/, "")
+                              }
+                              TextField {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                text: root.exportCollectionPath
+                                onTextChanged: root.exportCollectionPath = text
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                              ActionButton {
+                                label: strings.t("Export")
+                                enabled: !root.loading
+                                onClicked: root.exportCollectionFile(root.exportCollectionPath.endsWith(".json") ? "json" : "md")
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Hotkeys")
+                            hint: strings.t("Panel toggle and next-wallpaper shortcuts in ~/.config/hypr/bindings.lua.")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              TextField {
+                                Layout.preferredWidth: 190
+                                Layout.preferredHeight: 30
+                                placeholderText: "SUPER + SHIFT + W"
+                                text: root.cfgText("hotkeys.open", "")
+                                onEditingFinished: root.setHotkey("open", text)
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                              TextField {
+                                Layout.preferredWidth: 190
+                                Layout.preferredHeight: 30
+                                placeholderText: "SUPER + ALT + N"
+                                text: root.cfgText("hotkeys.next", "")
+                                onEditingFinished: root.setHotkey("next", text)
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Effective values")
+                            hint: strings.t("The values below are the live config, not defaults.")
+                            enabled: !root.loading
+                            control: Text {
+                              width: 340
+                              wrapMode: Text.WordWrap
+                              textFormat: Text.PlainText
+                              text: JSON.stringify(root.cfgGet("hotkeys", {}))
+                              color: root.onScrimFaint
+                              font.family: root.fontFamily
+                              font.pixelSize: 10
+                            }
+                          }
+                        }
+
+                        // ===== Diagnostics =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("diagnostics")
+                          SettingsHeading { text: strings.t("Diagnostics"); subtitle: strings.t("Dependency and runtime checks") }
+                          Repeater {
+                            model: root.doctorRows
+                            delegate: SettingRow {
+                              label: modelData.label
+                              hint: modelData.detail
+                              enabled: true
+                              control: IconButton {
+                                icon: modelData.status === "ok" ? "circle-check" : modelData.status === "fail" ? "circle-x" : "triangle-alert"
+                                size: 30
+                                enabled: false
+                                glyphColor: modelData.status === "ok" ? "#7fb069" : modelData.status === "fail" ? root.onScrimUrgent : "#f4d35e"
+                              }
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Refresh checks")
+                            hint: strings.t("Re-run wallpaper-engine.sh doctor --json.")
+                            enabled: !root.loading
+                            control: ActionButton {
+                              label: strings.t("Refresh")
+                              enabled: !root.loading
+                              onClicked: root.loadDoctor()
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Export collection")
+                            hint: strings.t("Markdown or JSON collection export.")
+                            enabled: !root.loading
+                            control: RowLayout {
+                              spacing: 6
+                              TextField {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                text: root.exportCollectionPath
+                                onTextChanged: root.exportCollectionPath = text
+                                font.family: root.fontFamily
+                                font.pixelSize: 12
+                                backgroundColor: root.insetFill
+                                border.width: 1
+                                border.color: root.cardBorder
+                                padding.left: 8
+                              }
+                              ActionButton {
+                                label: strings.t("Export")
+                                enabled: !root.loading
+                                onClicked: root.exportCollectionFile(root.exportCollectionPath.endsWith(".json") ? "json" : "md")
+                              }
+                            }
+                          }
+                          Text {
+                            width: 760
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: root.doctorRows.length === 0 ? strings.t("Checking…") : strings.t("Also in the terminal: wallpaper-engine.sh doctor")
+                            color: root.onScrimFaint
+                            font.family: root.fontFamily
+                            font.pixelSize: 11
+                          }
+                        }
+
+                        // ===== About =====
+                        ColumnLayout {
+                          spacing: 8
+                          visible: root.settingsSectionMatches("about")
+                          SettingsHeading { text: strings.t("About"); subtitle: strings.t("WallHub for Omarchy") }
+                          SettingRow {
+                            label: strings.t("Version")
+                            hint: strings.t("WallHub for Omarchy — GPL-3.0-only.")
+                            enabled: true
+                            control: Text {
+                              width: 340
+                              textFormat: Text.PlainText
+                              text: "1.0.0 · io.github.pansiluchethiya.wallhub"
+                              color: root.onScrimFaint
+                              font.family: root.fontFamily
+                              font.pixelSize: 12
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Author")
+                            hint: strings.t("Pansilu Chethiya")
+                            enabled: true
+                            control: Text {
+                              width: 340
+                              textFormat: Text.PlainText
+                              text: "Pansilu Chethiya"
+                              color: root.onScrimFaint
+                              font.family: root.fontFamily
+                              font.pixelSize: 12
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Config file")
+                            hint: strings.t("WallHub reads and writes this JSON file.")
+                            enabled: true
+                            control: Text {
+                              width: 340
+                              wrapMode: Text.WordWrap
+                              textFormat: Text.PlainText
+                              text: root.configPath
+                              color: root.onScrimFaint
+                              font.family: root.fontFamily
+                              font.pixelSize: 11
+                            }
+                          }
+                          SettingRow {
+                            label: strings.t("Credits")
+                            hint: strings.t("Inspired by tenzin.live-wallpaper and the Omarchy wallpaper engine; scene support by linux-wallpaperengine.")
+                            enabled: true
+                            control: Text {
+                              width: 340
+                              wrapMode: Text.WordWrap
+                              textFormat: Text.PlainText
+                              text: strings.t("MIT-licensed fonts: Kode Mono (OFL). Icons: Lucide.")
+                              color: root.onScrimFaint
+                              font.family: root.fontFamily
+                              font.pixelSize: 11
+                            }
+                          }
+                        }
+
+                        // Search status when the query matches nothing.
+                        Text {
+                          visible: root.settingsSearch.trim() !== ""
+                            && root.settingsNav.every(function(n) { return !root.settingsSectionMatches(n.id) })
+                          Layout.fillWidth: true
+                          textFormat: Text.PlainText
+                          text: strings.t("No settings match your search.")
+                          color: root.onScrimFaint
+                          font.family: root.fontFamily
+                          font.pixelSize: 12
+                          horizontalAlignment: Text.AlignHCenter
+                        }
+                      }
+                    }
+                  }
+                }
+              }
 
         // ============ MENUS ============
         // Outside-click catcher for any open top-bar menu.
@@ -3782,9 +5853,9 @@ Item {
                 }
                 Text {
                   textFormat: Text.PlainText
-                  text: plRow.modelData.count + " fondos  ·  " + plRow.modelData.intervalMinutes + " min  ·  "
-                    + (plRow.modelData.mode === "sequential" ? "en orden" : "aleatorio")
-                    + (plRow.active ? "  ·  en rotación" : "")
+                  text: plRow.modelData.count + strings.t(" wallpapers  ·  ") + plRow.modelData.intervalMinutes + " min  ·  "
+                    + (plRow.modelData.mode === "sequential" ? strings.t("in order") : strings.t("random"))
+                    + (plRow.active ? "  ·  " + strings.t("in rotation") : "")
                   color: root.onScrimFaint
                   font.family: root.fontFamily
                   font.pixelSize: 11
@@ -3803,7 +5874,7 @@ Item {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: "Sin playlists todavía. Crea una y añade fondos con el modo selección."
+            text: strings.t("No playlists yet. Create one and add wallpapers with select mode.")
             color: root.onScrimFaint
             font.family: root.fontFamily
             font.pixelSize: 12
@@ -3842,7 +5913,7 @@ Item {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: "Nueva playlist…"
+                text: strings.t("New playlist…")
                 color: root.onScrimFaint
                 font.family: root.fontFamily
                 font.pixelSize: 13
@@ -3851,479 +5922,10 @@ Item {
             IconButton {
               icon: "check"
               size: 36
-              tip: "Crear playlist"
+              tip: strings.t("Create playlist")
               enabled: root.newPlaylistName.trim() !== "" && !root.loading
               onClicked: root.createPlaylist()
             }
-          }
-        }
-
-        // ---- Ajustes: rotation, playback, monitors, schedules ----
-        DropMenu {
-          menuId: "settings"
-          anchorItem: rotPill
-          alignRight: true
-          width: 440
-
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-            MenuHeading { text: "ROTACIÓN"; Layout.topMargin: 0; Layout.fillWidth: true }
-            Text {
-              textFormat: Text.PlainText
-              text: {
-                var vp = root.viewingPlaylist()
-                return vp ? "playlist: " + vp.name : (root.activePlaylist() !== "" ? "playlist: " + root.activePlaylist() : "toda la biblioteca")
-              }
-              color: root.accentText
-              font.family: root.fontFamily
-              font.pixelSize: 11
-            }
-          }
-
-          // transport + order
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            IconButton { icon: "skip-back"; size: 40; tip: "Anterior"; enabled: !root.loading; onClicked: root.mutate(["prev"], "") }
-            IconButton {
-              readonly property bool paused: !!((root.engine && root.engine.status) || {}).paused
-              icon: paused ? "play" : "pause"
-              filled: true
-              active: !paused
-              size: 40
-              tip: paused ? "Reanudar rotación" : "Pausar rotación"
-              enabled: !root.loading
-              onClicked: root.mutate(["toggle"], "")
-            }
-            IconButton { icon: "skip-forward"; size: 40; tip: "Siguiente"; enabled: !root.loading; onClicked: root.mutate(["next"], "") }
-            Item { Layout.fillWidth: true }
-            Segmented {
-              readonly property string mode: {
-                var vp = root.viewingPlaylist()
-                return vp ? vp.mode : ((root.engine.config || {}).mode || "shuffle")
-              }
-              options: [
-                { value: "shuffle", icon: "shuffle", tip: "Aleatorio" },
-                { value: "sequential", icon: "list-ordered", tip: "En orden" }
-              ]
-              current: mode === "sequential" ? "sequential" : "shuffle"
-              enabled: !root.loading
-              onPicked: function(v) { root.setMode(v) }
-            }
-          }
-
-          // interval
-          RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-            spacing: 10
-            AnimIcon { name: "timer"; size: 18; color: root.onScrimDim; hovered: intervalHover.hovered }
-            HoverHandler { id: intervalHover }
-            Segmented {
-              options: [{ value: 1, label: "1m" }, { value: 10, label: "10m" }, { value: 30, label: "30m" }, { value: 60, label: "60m" }]
-              current: root.contextInterval()
-              enabled: !root.loading
-              onPicked: function(v) { root.setContextInterval(v) }
-            }
-            Item { Layout.fillWidth: true }
-            IconButton { icon: "chevron-left"; size: 30; flat: true; tip: "−1 min"; enabled: !root.loading; onClicked: root.stepInterval(-1) }
-            Text {
-              textFormat: Text.PlainText
-              text: root.contextInterval() + " min"
-              color: root.onScrim
-              font.family: root.fontFamily
-              font.pixelSize: 13
-              Layout.preferredWidth: 52
-              horizontalAlignment: Text.AlignHCenter
-            }
-            IconButton { icon: "chevron-right"; size: 30; flat: true; tip: "+1 min"; enabled: !root.loading; onClicked: root.stepInterval(1) }
-          }
-
-          Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            text: {
-              var st = (root.engine && root.engine.status) || {}
-              if (!st.file) return "Nada aplicado todavía"
-              if (st.paused) return "En pausa"
-              var n = st.nextInSec || 0
-              if (n <= 0) return "Rotación activa · cada " + root.contextInterval() + " min"
-              return "Siguiente cambio en " + Math.floor(n / 60) + "m " + (n % 60) + "s"
-            }
-            color: root.onScrimFaint
-            font.family: root.fontFamily
-            font.pixelSize: 11
-          }
-
-          MenuHeading { text: "REPRODUCCIÓN" }
-          MenuToggle {
-            icon: "battery-charging"
-            label: "Pausar video con batería"
-            checked: root.playbackCfg().pauseOnBattery
-            enabled: !root.loading
-            onToggled: root.togglePauseOnBattery()
-          }
-          MenuToggle {
-            icon: "moon"
-            label: "Pausar video en inactividad · " + root.playbackCfg().idleSecs + "s"
-            checked: root.playbackCfg().pauseWhenIdle
-            enabled: !root.loading
-            onToggled: root.togglePauseWhenIdle()
-          }
-          RowLayout {
-            visible: root.playbackCfg().pauseWhenIdle
-            Layout.fillWidth: true
-            Layout.leftMargin: 40
-            spacing: 6
-            Text {
-              textFormat: Text.PlainText
-              text: "Espera"
-              color: root.onScrimFaint
-              font.family: root.fontFamily
-              font.pixelSize: 11
-              Layout.fillWidth: true
-            }
-            IconButton { icon: "chevron-left"; size: 28; flat: true; tip: "−30 s"; enabled: !root.loading; onClicked: root.stepIdleSeconds(-1) }
-            Text {
-              textFormat: Text.PlainText
-              text: root.playbackCfg().idleSecs + " s"
-              color: root.onScrim
-              font.family: root.fontFamily
-              font.pixelSize: 12
-              Layout.preferredWidth: 48
-              horizontalAlignment: Text.AlignHCenter
-            }
-            IconButton { icon: "chevron-right"; size: 28; flat: true; tip: "+30 s"; enabled: !root.loading; onClicked: root.stepIdleSeconds(1) }
-          }
-          MenuToggle {
-            icon: "volume-x"
-            label: "Silenciar videos"
-            checked: root.playbackCfg().muted
-            enabled: !root.loading
-            onToggled: root.toggleMute()
-          }
-          MenuToggle {
-            icon: "maximize"
-            label: "Pausar con apps en pantalla completa"
-            checked: ((root.engine.config || {}).pauseOnFullscreen) !== false
-            enabled: !root.loading
-            onToggled: root.setGlobal("pauseOnFullscreen", checked ? "false" : "true")
-          }
-
-          MenuHeading { text: "ESCENAS (WALLPAPER ENGINE)" }
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-            AnimIcon {
-              name: root.doctorStatus("lwe") === "ok" ? "circle-check" : "triangle-alert"
-              size: 16
-              color: root.doctorStatus("lwe") === "ok" ? "#7fb069" : "#f4d35e"
-            }
-            Text {
-              Layout.fillWidth: true
-              wrapMode: Text.Wrap
-              textFormat: Text.PlainText
-              text: root.doctorStatus("lwe") === "ok"
-                ? "linux-wallpaperengine listo — las escenas y fondos web del Workshop se pueden aplicar."
-                : "Instala linux-wallpaperengine (AUR: linux-wallpaperengine-git) para escenas y fondos web. Los videos del Workshop ya funcionan."
-              color: root.onScrimDim
-              font.family: root.fontFamily
-              font.pixelSize: 11
-            }
-          }
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-            AnimIcon { name: "gauge"; size: 18; color: root.onScrimDim; hovered: fpsHover.hovered }
-            HoverHandler { id: fpsHover }
-            Text {
-              textFormat: Text.PlainText
-              text: "FPS de escenas"
-              color: root.onScrim
-              font.family: root.fontFamily
-              font.pixelSize: 12
-              Layout.fillWidth: true
-            }
-            Segmented {
-              options: [{ value: 15, label: "15" }, { value: 30, label: "30" }, { value: 60, label: "60" }]
-              current: parseInt((root.engine.config || {}).sceneFps, 10) || 30
-              enabled: !root.loading
-              onPicked: function(v) { root.setGlobal("sceneFps", v) }
-            }
-          }
-
-          MenuHeading { text: "MONITORES" }
-          Repeater {
-            model: (root.monitors && root.monitors.outputs) || []
-            RowLayout {
-              id: monRow
-              required property var modelData
-              readonly property string fit: monRow.modelData.fit || (root.monitors && root.monitors.imageFit) || "crop"
-              Layout.fillWidth: true
-              spacing: 10
-              AnimIcon { name: "monitor"; size: 18; color: monRow.modelData.file ? root.accentText : root.onScrimDim }
-              Column {
-                Layout.fillWidth: true
-                spacing: 1
-                Text {
-                  textFormat: Text.PlainText
-                  text: monRow.modelData.name + "  ·  " + (monRow.modelData.width || 0) + "×" + (monRow.modelData.height || 0)
-                    + (monRow.modelData.connected === false ? "  (off)" : "")
-                  color: root.onScrim
-                  font.family: root.fontFamily
-                  font.pixelSize: 12
-                }
-                Text {
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  text: monRow.modelData.file ? "Fijado: " + root.displayName({ key: monRow.modelData.file }) : "Sigue la rotación"
-                  color: root.onScrimFaint
-                  font.family: root.fontFamily
-                  font.pixelSize: 11
-                  elide: Text.ElideRight
-                }
-              }
-              Segmented {
-                visible: !!monRow.modelData.file
-                options: [
-                  { value: "crop", icon: "crop", tip: "Recortar" },
-                  { value: "fit", icon: "scan", tip: "Encajar" },
-                  { value: "stretch", icon: "expand", tip: "Estirar" }
-                ]
-                current: monRow.fit
-                enabled: !root.loading
-                onPicked: function(v) { root.monitorAction(["monitor-fit", monRow.modelData.name, v]) }
-              }
-              IconButton {
-                visible: !!monRow.modelData.file
-                icon: "pin-off"
-                size: 34
-                flat: true
-                tip: "Soltar"
-                enabled: !root.loading
-                onClicked: root.monitorAction(["monitor-clear", monRow.modelData.name])
-              }
-              IconButton {
-                visible: !monRow.modelData.file
-                icon: "pin"
-                size: 34
-                flat: true
-                tip: "Fijar el fondo actual"
-                enabled: !root.loading && !!(root.monitors && root.monitors.globalFile)
-                onClicked: root.monitorAction(["monitor-set", monRow.modelData.name, root.monitors.globalFile])
-              }
-            }
-          }
-          Repeater {
-            model: (root.monitors && root.monitors.stale) || []
-            RowLayout {
-              id: staleRow
-              required property var modelData
-              Layout.fillWidth: true
-              spacing: 10
-              AnimIcon { name: "monitor"; size: 18; color: root.onScrimFaint }
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: staleRow.modelData.name + " (desconectado): " + root.displayName({ key: staleRow.modelData.file })
-                color: root.onScrimFaint
-                font.family: root.fontFamily
-                font.pixelSize: 11
-                elide: Text.ElideRight
-              }
-              IconButton { icon: "x"; size: 30; flat: true; tip: "Olvidar"; enabled: !root.loading; onClicked: root.monitorAction(["monitor-clear", staleRow.modelData.name]) }
-            }
-          }
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-            Text {
-              textFormat: Text.PlainText
-              text: "Ajuste por defecto"
-              color: root.onScrimDim
-              font.family: root.fontFamily
-              font.pixelSize: 12
-              Layout.fillWidth: true
-            }
-            Segmented {
-              options: [
-                { value: "crop", icon: "crop", tip: "Recortar" },
-                { value: "fit", icon: "scan", tip: "Encajar" },
-                { value: "stretch", icon: "expand", tip: "Estirar" }
-              ]
-              current: (root.monitors && root.monitors.imageFit) || "crop"
-              enabled: !root.loading
-              onPicked: function(v) { root.monitorAction(["config-set", "imageFit", v]) }
-            }
-          }
-
-          MenuHeading { text: "HORARIOS" }
-          Repeater {
-            model: (root.engine.config && root.engine.config.schedules) || []
-            RowLayout {
-              id: schedRow
-              required property var modelData
-              Layout.fillWidth: true
-              spacing: 10
-              AnimIcon { name: "clock"; size: 16; color: root.onScrimDim }
-              Text {
-                textFormat: Text.PlainText
-                text: schedRow.modelData.time
-                color: root.onScrim
-                font.family: root.fontFamily
-                font.pixelSize: 12
-              }
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: root.displayName({ key: schedRow.modelData.pick })
-                color: root.onScrimFaint
-                font.family: root.fontFamily
-                font.pixelSize: 12
-                elide: Text.ElideRight
-              }
-              IconButton { icon: "trash-2"; size: 30; flat: true; tip: "Quitar"; enabled: !root.loading; onClicked: root.removeSchedule(schedRow.modelData.time, schedRow.modelData.pick) }
-            }
-          }
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            Rectangle {
-              Layout.preferredWidth: 64
-              implicitHeight: 34
-              color: root.insetFill
-              border.width: 1
-              border.color: newScheduleTimeInput.activeFocus ? root.accent : root.cardBorder
-              TextInput {
-                id: newScheduleTimeInput
-                anchors.fill: parent
-                anchors.leftMargin: 8
-                verticalAlignment: TextInput.AlignVCenter
-                color: root.onScrim
-                font.family: root.fontFamily
-                font.pixelSize: 12
-                text: root.newScheduleTime
-                onTextChanged: root.newScheduleTime = text
-                Keys.onReturnPressed: root.createSchedule()
-                Keys.onEnterPressed: root.createSchedule()
-                Keys.onEscapePressed: keyCatcher.forceActiveFocus()
-              }
-              Text {
-                visible: newScheduleTimeInput.displayText === ""
-                anchors.left: parent.left
-                anchors.leftMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                text: "HH:MM"
-                color: root.onScrimFaint
-                font.family: root.fontFamily
-                font.pixelSize: 12
-              }
-            }
-            Rectangle {
-              Layout.fillWidth: true
-              implicitHeight: 34
-              color: root.insetFill
-              border.width: 1
-              border.color: newSchedulePickInput.activeFocus ? root.accent : root.cardBorder
-              TextInput {
-                id: newSchedulePickInput
-                anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                verticalAlignment: TextInput.AlignVCenter
-                color: root.onScrim
-                font.family: root.fontFamily
-                font.pixelSize: 12
-                clip: true
-                text: root.newSchedulePick
-                onTextChanged: root.newSchedulePick = text
-                Keys.onReturnPressed: root.createSchedule()
-                Keys.onEnterPressed: root.createSchedule()
-                Keys.onEscapePressed: keyCatcher.forceActiveFocus()
-              }
-              Text {
-                visible: newSchedulePickInput.displayText === ""
-                anchors.left: parent.left
-                anchors.leftMargin: 8
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: "archivo…"
-                color: root.onScrimFaint
-                font.family: root.fontFamily
-                font.pixelSize: 12
-                elide: Text.ElideRight
-              }
-            }
-            // Fill the pick with the selected wallpaper (no filename recall).
-            IconButton {
-              icon: "image"
-              size: 34
-              tip: "Usar el fondo seleccionado"
-              enabled: root.selectedItem !== null && root.view.section !== "online"
-              onClicked: {
-                var k = String((root.selectedItem && root.selectedItem.key) || "")
-                root.newSchedulePick = k.split("/").pop()
-              }
-            }
-            IconButton {
-              icon: "check"
-              size: 34
-              tip: "Añadir horario"
-              enabled: !root.loading && root.newScheduleTime.trim() !== "" && root.newSchedulePick.trim() !== ""
-              onClicked: root.createSchedule()
-            }
-          }
-
-          MenuHeading { text: "DIAGNÓSTICO" }
-          Repeater {
-            model: root.doctorRows
-            RowLayout {
-              id: docRow
-              required property var modelData
-              Layout.fillWidth: true
-              spacing: 10
-              AnimIcon {
-                name: docRow.modelData.status === "ok" ? "circle-check"
-                  : docRow.modelData.status === "fail" ? "circle-x"
-                  : docRow.modelData.status === "warn" ? "triangle-alert" : "info"
-                size: 15
-                color: docRow.modelData.status === "ok" ? "#7fb069"
-                  : docRow.modelData.status === "fail" ? root.onScrimUrgent
-                  : docRow.modelData.status === "warn" ? "#f4d35e" : root.onScrimFaint
-              }
-              Text {
-                textFormat: Text.PlainText
-                text: docRow.modelData.label
-                color: root.onScrim
-                font.family: root.fontFamily
-                font.pixelSize: 12
-                Layout.preferredWidth: 150
-                elide: Text.ElideRight
-              }
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: docRow.modelData.detail
-                color: root.onScrimFaint
-                font.family: root.fontFamily
-                font.pixelSize: 11
-                elide: Text.ElideMiddle
-              }
-            }
-          }
-          RowLayout {
-            Layout.fillWidth: true
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: root.doctorRows.length === 0 ? "Comprobando…" : "También en la terminal: wallpaper-engine.sh doctor"
-              color: root.onScrimFaint
-              font.family: root.fontFamily
-              font.pixelSize: 11
-            }
-            IconButton { icon: "stethoscope"; size: 32; tip: "Volver a comprobar"; onClicked: root.loadDoctor() }
           }
         }
 
@@ -4346,7 +5948,6 @@ Item {
           readonly property string videoSource: {
             var it = previewLayer.item
             if (!it || it.kind !== "video" || !root.previewOpen) return ""
-            if (root.isWorkshop) return it.file ? "file://" + it.file : ""
             if (previewLayer.localItem) return "file://" + it.key
             return root.previewKey === it.key && root.previewPath !== "" ? "file://" + root.previewPath : ""
           }
@@ -4385,7 +5986,7 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: 12
               }
-              IconButton { icon: "x"; flat: true; size: 40; glyphColor: root.onScrim; tip: "Cerrar  ·  Esc"; tipBelow: true; onClicked: root.previewOpen = false }
+              IconButton { icon: "x"; flat: true; size: 40; glyphColor: root.onScrim; tip: strings.t("Close  ·  Esc"); tipBelow: true; onClicked: root.previewOpen = false }
             }
 
             Item {
@@ -4487,7 +6088,7 @@ Item {
                 size: 48
                 flat: true
                 glyphColor: root.onScrim
-                tip: "Anterior  ·  ←"
+                tip: strings.t("Previous  ·  ←")
                 onClicked: root.previewStep(-1)
               }
               IconButton {
@@ -4498,7 +6099,7 @@ Item {
                 size: 48
                 flat: true
                 glyphColor: root.onScrim
-                tip: "Siguiente  ·  →"
+                tip: strings.t("Next  ·  →")
                 onClicked: root.previewStep(1)
               }
             }
@@ -4519,7 +6120,7 @@ Item {
                 icon: "sliders-horizontal"
                 active: root.propsOpen
                 size: 56
-                tip: "Propiedades de la escena"
+                tip: strings.t("Scene properties")
                 onClicked: root.propsOpen ? (root.propsOpen = false) : root.openProps()
               }
               IconButton {
@@ -4528,7 +6129,7 @@ Item {
                 filled: !!(previewLayer.item && previewLayer.item.favorite)
                 size: 56
                 glyphColor: previewLayer.item && previewLayer.item.favorite ? root.accentText : root.onScrimDim
-                tip: previewLayer.item && previewLayer.item.favorite ? "Quitar de favoritos" : "Añadir a favoritos"
+                tip: previewLayer.item && previewLayer.item.favorite ? strings.t("Remove from favorites") : strings.t("Add to favorites")
                 enabled: !root.loading
                 onClicked: root.toggleFavorite(previewLayer.item)
               }
@@ -4537,7 +6138,7 @@ Item {
                 icon: root.isPinnedHere(previewLayer.item) ? "pin-off" : "pin"
                 active: root.isPinnedHere(previewLayer.item)
                 size: 56
-                tip: (root.isPinnedHere(previewLayer.item) ? "Soltar de " : "Fijar en ") + (root.primaryOutput() || {}).name
+                tip: (root.isPinnedHere(previewLayer.item) ? strings.t("Unpin from ") : strings.t("Pin to ")) + (root.primaryOutput() || {}).name
                 enabled: !root.loading
                 onClicked: root.togglePin(previewLayer.item)
               }
@@ -4546,9 +6147,9 @@ Item {
                 visible: previewLayer.localItem
                 cellSize: 56
                 options: [
-                  { value: "crop", icon: "crop", tip: "Recortar" },
-                  { value: "fit", icon: "scan", tip: "Encajar" },
-                  { value: "stretch", icon: "expand", tip: "Estirar" }
+                  { value: "crop", icon: "crop", tip: strings.t("Crop") },
+                  { value: "fit", icon: "scan", tip: strings.t("Fit") },
+                  { value: "stretch", icon: "expand", tip: strings.t("Stretch") }
                 ]
                 // Fit of the pin when pinned here, else the global default.
                 current: {
@@ -4587,16 +6188,16 @@ Item {
               RowLayout {
                 Layout.fillWidth: true
                 MenuHeading { text: "PROPIEDADES"; Layout.topMargin: 0; Layout.fillWidth: true }
-                IconButton { icon: "rotate-ccw"; size: 32; flat: true; tip: "Restablecer"; tipBelow: true; onClicked: root.resetSceneProps() }
-                IconButton { icon: "x"; size: 32; flat: true; tip: "Cerrar"; tipBelow: true; onClicked: root.propsOpen = false }
+                IconButton { icon: "rotate-ccw"; size: 32; flat: true; tip: strings.t("Reset"); tipBelow: true; onClicked: root.resetSceneProps() }
+                IconButton { icon: "x"; size: 32; flat: true; tip: strings.t("Close"); tipBelow: true; onClicked: root.propsOpen = false }
               }
               Text {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                text: root.propsLoading ? "Leyendo propiedades…"
-                  : root.sceneProps.length === 0 ? "Esta escena no expone propiedades."
-                  : "Los cambios se aplican al reiniciar la escena (al momento si está activa)."
+                text: root.propsLoading ? strings.t("Reading properties…")
+                  : root.sceneProps.length === 0 ? strings.t("This scene exposes no properties.")
+                  : strings.t("Changes apply when the scene restarts (immediately if active).")
                 color: root.onScrimFaint
                 font.family: root.fontFamily
                 font.pixelSize: 11

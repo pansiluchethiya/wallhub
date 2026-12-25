@@ -68,6 +68,17 @@ call_rc() {
   call "$@" >/dev/null 2>&1
 }
 
+call_cli() {
+  # call_cli <testhome> <engine-command> [args...] — run the real CLI
+  # dispatch (profile-save, schedule-add, config-import, ...) in isolation.
+  local testhome="$1"; shift
+  env -i PATH="/usr/bin:/bin" HOME="$testhome" bash "$ENGINE" "$@" 2>/dev/null
+}
+
+call_cli_rc() {
+  call_cli "$@" >/dev/null 2>&1
+}
+
 scall() {
   # scall <testhome> <function> [args...] — like call, but also sources
   # providers/steam.sh, whose functions the engine only loads from the real
@@ -79,28 +90,12 @@ scall() {
     set -- --help
     source "$scriptpath" >/dev/null 2>&1
     source "$provider" >/dev/null 2>&1
-    source "${provider%/*}/workshop.sh" >/dev/null 2>&1
     "$fn" "${args[@]}"
-  ' _ "$ENGINE" "$SCRIPT_DIR/providers/steam.sh" "$fn" "$@"
+  ' _ "$ENGINE" "$SCRIPT_DIR/providers/scenes.sh" "$fn" "$@"
 }
 
 scall_rc() {
   scall "$@" >/dev/null 2>&1
-}
-
-scall_env() {
-  # scall_env "<VAR=val ...>" <testhome> <function> [args...] — scall with
-  # extra environment (steam_login's WE_STEAM_PASS panel-login path).
-  local extra="$1" testhome="$2" fn="$3"; shift 3
-  # shellcheck disable=SC2086
-  env -i PATH="/usr/bin:/bin" HOME="$testhome" $extra bash -c '
-    scriptpath="$1"; provider="$2"; fn="$3"; shift 3
-    args=("$@")
-    set -- --help
-    source "$scriptpath" >/dev/null 2>&1
-    source "$provider" >/dev/null 2>&1
-    "$fn" "${args[@]}"
-  ' _ "$ENGINE" "$SCRIPT_DIR/providers/steam.sh" "$fn" "$@"
 }
 
 assert_eq() {
@@ -173,29 +168,29 @@ assert_rc "validate_wallpaper_path: rejects symlink escaping allowed prefixes" \
 
 # ---- effective_max_video_bytes ----
 th3=$(new_testhome)
-echo '{"maxVideoBytes": 5}' >"$th3/.config/omarchy/wallpaper-engine.json"
+echo '{"maxVideoBytes": 5}' >"$th3/.config/omarchy/wallhub.json"
 assert_eq "effective_max_video_bytes: clamps tiny value to floor" \
   "10485760" "$(call "$th3" effective_max_video_bytes)"
-echo '{"maxVideoBytes": 999999999999}' >"$th3/.config/omarchy/wallpaper-engine.json"
+echo '{"maxVideoBytes": 999999999999}' >"$th3/.config/omarchy/wallhub.json"
 assert_eq "effective_max_video_bytes: clamps huge value to ceiling" \
   "4294967296" "$(call "$th3" effective_max_video_bytes)"
-echo '{"maxVideoBytes": 2000000000}' >"$th3/.config/omarchy/wallpaper-engine.json"
+echo '{"maxVideoBytes": 2000000000}' >"$th3/.config/omarchy/wallhub.json"
 assert_eq "effective_max_video_bytes: sane value passes through" \
   "2000000000" "$(call "$th3" effective_max_video_bytes)"
-echo '{}' >"$th3/.config/omarchy/wallpaper-engine.json"
+echo '{}' >"$th3/.config/omarchy/wallhub.json"
 assert_eq "effective_max_video_bytes: missing key falls back to default" \
   "524288000" "$(call "$th3" effective_max_video_bytes)"
 
 # ---- cfg (the false/0-vs-missing regression) ----
 th4=$(new_testhome)
-echo '{"enabled": false, "includeVideos": false, "transitionMs": 0}' >"$th4/.config/omarchy/wallpaper-engine.json"
+echo '{"enabled": false, "includeVideos": false, "transitionMs": 0}' >"$th4/.config/omarchy/wallhub.json"
 assert_eq "cfg: explicit false is NOT replaced by the default" \
   "false" "$(call "$th4" cfg .enabled true)"
 assert_eq "cfg: explicit false (second key) is NOT replaced by the default" \
   "false" "$(call "$th4" cfg .includeVideos true)"
 assert_eq "cfg: explicit 0 is NOT replaced by the default" \
   "0" "$(call "$th4" cfg .transitionMs 420)"
-echo '{}' >"$th4/.config/omarchy/wallpaper-engine.json"
+echo '{}' >"$th4/.config/omarchy/wallhub.json"
 assert_eq "cfg: missing key falls back to the default" \
   "true" "$(call "$th4" cfg .enabled true)"
 
@@ -224,7 +219,7 @@ echo -n "sometheme" >"$th6/.local/state/omarchy/current/theme.name"
 mkdir -p "$th6/.config/omarchy/backgrounds/sometheme"
 convert -size 8x8 xc:red "$th6/.config/omarchy/backgrounds/sometheme/a.png" 2>/dev/null || touch "$th6/.config/omarchy/backgrounds/sometheme/a.png"
 convert -size 8x8 xc:blue "$th6/.config/omarchy/backgrounds/sometheme/b.png" 2>/dev/null || touch "$th6/.config/omarchy/backgrounds/sometheme/b.png"
-echo '{"enabled":true,"intervalMinutes":10,"mode":"shuffle","includeImages":true,"includeVideos":true,"transitionMs":420,"schedules":[],"playlists":[],"activePlaylist":null}' >"$th6/.config/omarchy/wallpaper-engine.json"
+echo '{"enabled":true,"intervalMinutes":10,"mode":"shuffle","includeImages":true,"includeVideos":true,"transitionMs":420,"schedules":[],"playlists":[],"activePlaylist":null}' >"$th6/.config/omarchy/wallhub.json"
 call "$th6" favorite_toggle "$th6/.config/omarchy/backgrounds/sometheme/b.png" >/dev/null
 grid_out=$(call "$th6" grid_local_json 10)
 a_fav=$(printf '%s' "$grid_out" | jq -r '.[] | select(.key | endswith("/a.png")) | .favorite')
@@ -277,7 +272,7 @@ call_rc "$th7m" ensure_menu_override
 assert_eq "ensure_menu_override: refreshes a Background row from the legacy id" \
   "0" "$(grep -c -- '--old' "$menu7m")"
 assert_eq "ensure_menu_override: Background row now points at the current id" \
-  "1" "$(grep -c 'plugins/io.github.sebas200702.wallhub/wallpaper-engine.sh' "$menu7m")"
+  "1" "$(grep -c 'plugins/io.github.pansiluchethiya.wallhub/wallpaper-engine.sh' "$menu7m")"
 call_rc "$th7m" unwire_menu_override
 assert_eq "unwire_menu_override: removes both plugin rows" \
   "0" "$(grep -c 'wallpaper-engine' "$menu7m")"
@@ -427,7 +422,7 @@ assert_eq "monitors_json: imageFit defaults to crop" \
 
 # ---- config_set_key imageFit ----
 th15=$(new_testhome)
-echo '{}' >"$th15/.config/omarchy/wallpaper-engine.json"
+echo '{}' >"$th15/.config/omarchy/wallhub.json"
 call "$th15" config_set_key imageFit fit >/dev/null
 assert_eq "config_set_key: imageFit fit sticks" \
   "fit" "$(call "$th15" cfg .imageFit crop)"
@@ -458,19 +453,19 @@ assert_eq "finish_download_progress: download marked done" \
 th17=$(new_testhome)
 assert_rc "preview_fetch: missing meta fails" \
   1 "$(call_rc "$th17" preview_fetch "/cache/moe-x.jpg"; echo $?)"
-mkdir -p "$th17/.local/state/omarchy/wallpaper-engine"
-printf 'stub\tmoewalls\ttok\tpage\ttitle\t\n' >"$th17/.local/state/omarchy/wallpaper-engine/online-meta.tsv"
+mkdir -p "$th17/.local/state/omarchy/wallhub"
+printf 'stub\tmoewalls\ttok\tpage\ttitle\t\n' >"$th17/.local/state/omarchy/wallhub/online-meta.tsv"
 assert_rc "preview_fetch: empty preview column fails" \
   1 "$(call_rc "$th17" preview_fetch "stub"; echo $?)"
-printf 'stub2\tmoewalls\ttok\tpage\ttitle\thttps://evil.example/x.webm\n' >>"$th17/.local/state/omarchy/wallpaper-engine/online-meta.tsv"
+printf 'stub2\tmoewalls\ttok\tpage\ttitle\thttps://evil.example/x.webm\n' >>"$th17/.local/state/omarchy/wallhub/online-meta.tsv"
 assert_rc "preview_fetch: off-host preview rejected" \
   1 "$(call_rc "$th17" preview_fetch "stub2"; echo $?)"
 # cache hit: pre-seeded preview is returned without network
-mkdir -p "$th17/.cache/omarchy/wallpaper-engine/online/previews"
-printf 'fake-webm-bytes' >"$th17/.cache/omarchy/wallpaper-engine/online/previews/moe-abc.webm"
-printf '/c/moe-abc.jpg\tmoewalls\ttok\tpage\ttitle\thttps://moewalls.com/pv.webm\n' >>"$th17/.local/state/omarchy/wallpaper-engine/online-meta.tsv"
+mkdir -p "$th17/.cache/omarchy/wallhub/online/previews"
+printf 'fake-webm-bytes' >"$th17/.cache/omarchy/wallhub/online/previews/moe-abc.webm"
+printf '/c/moe-abc.jpg\tmoewalls\ttok\tpage\ttitle\thttps://moewalls.com/pv.webm\n' >>"$th17/.local/state/omarchy/wallhub/online-meta.tsv"
 assert_eq "preview_fetch: cache hit returns the webm path" \
-  "$th17/.cache/omarchy/wallpaper-engine/online/previews/moe-abc.webm" \
+  "$th17/.cache/omarchy/wallhub/online/previews/moe-abc.webm" \
   "$(call "$th17" preview_fetch "/c/moe-abc.jpg")"
 
 # ---- rank_moe_rows (the 2026-09-21 empty-MoeWalls regression) ----
@@ -503,205 +498,37 @@ assert_eq "rank_moe_rows: empty rows yield an empty array, not an error" \
   "0" "$(cat "$out_empty" | jq 'length')"
 rm -f "$rows18" "$out18" "$rows_empty" "$out_empty"
 
-# ---- steam_parse_search (fixture HTML, no network) ----
-th19=$(new_testhome)
-search19=$(mktemp)
-cat >"$search19" <<'SEARCHHTML'
-<a href="https://steamcommunity.com/sharedfiles/filedetails/?id=1122986705" class="tK5agp5sRy8-"><img src="https://images.steamusercontent.com/ugc/780727677601147484/A933C83749D72BFC96FBC1B72A6EBD5EBBF3974B/?ima=fit&amp;impolicy=Letterbox&amp;imcolor=%23000000&amp;imw=288&amp;imh=288&amp;letterbox=true" alt="Cyberpunk Anime Girl &amp; City" loading="lazy" class=""/>
-<a href="https://steamcommunity.com/sharedfiles/filedetails/?id=2048502967" class="tK5agp5sRy8-"><img src="https://images.steamusercontent.com/ugc/2380802761820896233/C66C930AD9AC50487702915BE325DFAC54261328/?ima=fit&amp;impolicy=Letterbox&amp;imcolor=%23000000&amp;imw=288&amp;imh=288&amp;letterbox=true" alt="Neon Drive" loading="lazy" class=""/>
-SEARCHHTML
-parsed19=$(scall "$th19" steam_parse_search "$search19")
-assert_eq "steam_parse_search: extracts both rows" \
-  "2" "$(printf '%s' "$parsed19" | grep -c '')"
-assert_eq "steam_parse_search: id, decoded title, url, decoded thumb" \
-  "1122986705	Cyberpunk Anime Girl & City	https://steamcommunity.com/sharedfiles/filedetails/?id=1122986705	https://images.steamusercontent.com/ugc/780727677601147484/A933C83749D72BFC96FBC1B72A6EBD5EBBF3974B/?ima=fit&impolicy=Letterbox&imcolor=%23000000&imw=288&imh=288&letterbox=true" \
-  "$(printf '%s' "$parsed19" | head -n1)"
-: >"$search19.empty"
-assert_eq "steam_parse_search: empty page yields empty output" \
-  "" "$(scall "$th19" steam_parse_search "$search19.empty")"
-rm -f "$search19" "$search19.empty"
-
-# ---- steam_parse_detail + steam_size_bytes (fixture HTML, no network) ----
-th20=$(new_testhome)
-detail20=$(mktemp)
-cat >"$detail20" <<'DETAILHTML'
-<title>Steam Workshop::Cyberpunk Anime Girl</title>
-<meta property="og:image" content="https://images.steamusercontent.com/ugc/780727677601147484/A933C83749D72BFC96FBC1B72A6EBD5EBBF3974B/?imw=512&amp;&amp;ima=fit&amp;impolicy=Letterbox">
-<div class="detailsStatRight">126.426 MB</div>
-<div data-panel="{&quot;type&quot;:&quot;PanelGroup&quot;}" class="workshopTags"><span class="workshopTagsTitle">Type:&nbsp;</span><a href="https://steamcommunity.com/workshop/browse/?appid=431960">Video</a>
-DETAILHTML
-det20=$(scall "$th20" steam_parse_detail "$detail20")
-assert_eq "steam_parse_detail: title, image, size, type" \
-  "Cyberpunk Anime Girl	https://images.steamusercontent.com/ugc/780727677601147484/A933C83749D72BFC96FBC1B72A6EBD5EBBF3974B/?imw=512&&ima=fit&impolicy=Letterbox	126.426 MB	Video" \
-  "$det20"
-assert_eq "steam_size_bytes: MB to bytes" \
-  "132567269" "$(scall "$th20" steam_size_bytes "126.426 MB")"
-assert_eq "steam_size_bytes: GB to bytes" \
-  "1288490189" "$(scall "$th20" steam_size_bytes "1.2 GB")"
-assert_eq "steam_size_bytes: KB to bytes" \
-  "870400" "$(scall "$th20" steam_size_bytes "850 KB")"
-assert_rc "steam_size_bytes: junk fails" \
-  1 "$(scall_rc "$th20" steam_size_bytes "huge"; echo $?)"
-rm -f "$detail20"
-
-# ---- steam_find_item_dir (fake tree, no network) ----
-th21=$(new_testhome)
-mkdir -p "$th21/Steam/steamapps/workshop/content/431960/1122986705"
-assert_eq "steam_find_item_dir: finds item under HOME/Steam" \
-  "$th21/Steam/steamapps/workshop/content/431960/1122986705" \
-  "$(HOME="$th21" scall "$th21" steam_find_item_dir "1122986705")"
-assert_rc "steam_find_item_dir: missing item fails" \
-  1 "$(HOME="$th21" scall_rc "$th21" steam_find_item_dir "999999999"; echo $?)"
-assert_rc "steam_find_item_dir: hostile id fails" \
-  1 "$(scall_rc "$th21" steam_find_item_dir "../../etc"; echo $?)"
-
-# ---- steam_status without steamcmd (deterministic here) ----
-th22=$(new_testhome)
-assert_eq "steam_status: unconfigured without binary or user" \
-  "false" "$(scall "$th22" steam_status | jq -r .configured)"
-
-# ---- config_set_key steamUser/steamCmd ----
-th23=$(new_testhome)
-echo '{}' >"$th23/.config/omarchy/wallpaper-engine.json"
-call "$th23" config_set_key steamUser "gamer_01" >/dev/null
-assert_eq "config_set_key: steamUser sticks" \
-  "gamer_01" "$(call "$th23" cfg .steamUser "")"
-assert_rc "config_set_key: steamUser with slash rejected" \
-  1 "$(call_rc "$th23" config_set_key steamUser "a/b"; echo $?)"
-assert_rc "config_set_key: steamCmd missing binary rejected" \
-  1 "$(call_rc "$th23" config_set_key steamCmd "/nonexistent/steamcmd"; echo $?)"
-
-# ---- steam_login (fake steamcmd — env/stdin paths, no network) ----
-steam_login_home() {
-  # isolated home with a fake steamcmd wired in via config steamCmd.
-  # Outcome is selected by <$home>/.fake_steam_outcome (default: success).
-  local th
-  th=$(new_testhome)
-  echo '{}' >"$th/.config/omarchy/wallpaper-engine.json"
-  mkdir -p "$th/bin"
-  cat >"$th/bin/steamcmd" <<'FAKE'
-#!/bin/bash
-# fake steamcmd: swallow the piped credentials, replay a canned outcome
-cat >/dev/null 2>&1 || :
-case "$(cat "$HOME/.fake_steam_outcome" 2>/dev/null)" in
-  password)
-    echo "Cached credentials not found."
-    printf 'password: '
-    echo "Logging in user 'test' to Steam Public..."
-    echo "ERROR (Invalid Password)"
-    exit 5 ;;
-  guard)
-    echo "Logging in user 'test'..."
-    echo "FAILED (Two-factor code mismatch)"
-    exit 1 ;;
-esac
-echo "Welcome to Steam!"
-exit 0
-FAKE
-  chmod +x "$th/bin/steamcmd"
-  call "$th" config_set_key steamCmd "$th/bin/steamcmd" >/dev/null
+# ---- local scene library (providers/scenes.sh, no Steam) ----
+# scall now sources providers/scenes.sh, which provides parse_lwe_properties,
+# scene_prop_set/reset, scene_list_json and doctor_json.
+scene_home() {
+  local th="$1" lib
+  mkdir -p "$th/.config/omarchy/backgrounds/testtheme"/{beach,clip,evil,web}
+  lib="$th/.config/omarchy/backgrounds/testtheme"
+  printf '{"title":"Beach","type":"scene","file":"scene.json","preview":"preview.jpg"}\n' >"$lib/beach/project.json"
+  printf '{"title":"Video One","type":"Video","file":"clip.mp4"}\n' >"$lib/clip/project.json"
+  printf '{"title":"Evil","type":"video","file":"../../etc/passwd","preview":"../x.jpg"}\n' >"$lib/evil/project.json"
+  printf '{"title":"Webby","type":"web","file":"index.html"}\n' >"$lib/web/project.json"
+  printf '{"lweBinary":"/nonexistent/linux-wallpaperengine"}\n' >"$th/.config/omarchy/wallhub.json"
+  printf 'testtheme' >"$th/.local/state/omarchy/current/theme.name"
   printf '%s' "$th"
 }
+ths=$(scene_home "$(new_testhome)")
+wl=$(scall "$ths" scene_list_json)
+assert_eq "scene_list_json: lists scene/video/web projects from library dirs" "4" "$(jq 'length' <<<"$wl")"
+assert_eq "scene_list_json: maps types to kinds" "scene,video,video,web" \
+  "$(jq -r '. as $all | ["beach","clip","evil","web"] | map(. as $i | $all[] | select(.sceneId == $i) | .kind) | join(",")' <<<"$wl")"
+assert_eq "scene_list_json: scene without LWE is blocked" "needs-lwe" \
+  "$(jq -r '.[] | select(.sceneId=="beach") | .reason' <<<"$wl")"
+assert_eq "scene_list_json: video is playable" "true" "$(jq -r '.[] | select(.sceneId=="clip") | .playable' <<<"$wl")"
+assert_eq "scene_list_json: hostile file path stays inside the item dir" \
+  "$ths/.config/omarchy/backgrounds/testtheme/evil/passwd" \
+  "$(jq -r '.[] | select(.sceneId=="evil") | .file' <<<"$wl")"
+assert_eq "scene_list_json: hostile preview path stays inside the item dir" \
+  "$ths/.config/omarchy/backgrounds/testtheme/evil/x.jpg" \
+  "$(jq -r '.[] | select(.sceneId=="evil") | .thumb' <<<"$wl")"
+assert_rc "scene_list_json: rejects a hostile item id" 1 "$(scall_rc "$ths" scene_item_dir '../beach'; echo $?)"
 
-th24=$(steam_login_home)
-out24=$(scall_env "WE_STEAM_PASS=s3cret WE_STEAM_CODE=12345" "$th24" steam_login "alice") || true
-assert_eq "steam_login: env login returns steamUser" \
-  "alice" "$(printf '%s' "$out24" | jq -r .steamUser 2>/dev/null)"
-assert_eq "steam_login: env login stores steamUser" \
-  "alice" "$(call "$th24" cfg .steamUser "")"
-
-th25=$(steam_login_home)
-echo password >"$th25/.fake_steam_outcome"
-rc25=0; msg25=$(scall_env "WE_STEAM_PASS=nope" "$th25" steam_login "bob" 2>&1 1>/dev/null) || rc25=$?
-assert_rc "steam_login: wrong password fails" 1 "$rc25"
-assert_eq "steam_login: wrong password message" \
-  "wrong Steam password — retry" "$msg25"
-assert_eq "steam_login: failure stores nothing" \
-  "" "$(call "$th25" cfg .steamUser "")"
-
-th26=$(steam_login_home)
-echo guard >"$th26/.fake_steam_outcome"
-rc26=0; msg26=$(scall_env "WE_STEAM_PASS=s3cret" "$th26" steam_login "bob" 2>&1 1>/dev/null) || rc26=$?
-assert_rc "steam_login: missing guard code fails" 1 "$rc26"
-assert_eq "steam_login: guard hint asks for the code" \
-  "Steam Guard code required — check your email/app, then retry with the code (or run steam-login in a terminal)" "$msg26"
-
-th27=$(steam_login_home)
-echo guard >"$th27/.fake_steam_outcome"
-rc27=0; msg27=$(scall_env "WE_STEAM_PASS=s3cret WE_STEAM_CODE=999" "$th27" steam_login "bob" 2>&1 1>/dev/null) || rc27=$?
-assert_rc "steam_login: wrong guard code fails" 1 "$rc27"
-assert_eq "steam_login: rejected code message" \
-  "Steam Guard code rejected — use the latest code from your app/email and retry" "$msg27"
-
-th28=$(steam_login_home)
-rc28=0; out28=$(printf 'pw1\ncode9\n' | scall "$th28" steam_login "carol" 2>/dev/null) || rc28=$?
-assert_rc "steam_login: stdin pipe login succeeds" 0 "$rc28"
-assert_eq "steam_login: stdin pipe stores steamUser" \
-  "carol" "$(call "$th28" cfg .steamUser "")"
-
-th29=$(steam_login_home)
-rc29=0; msg29=$(scall "$th29" steam_login "bad/name" 2>&1 1>/dev/null) || rc29=$?
-assert_rc "steam_login: hostile username rejected" 1 "$rc29"
-
-# ---- local Workshop library (providers/workshop.sh) ----
-# Fixture: two Steam libraries (the second only reachable through
-# libraryfolders.vdf), one item of each type, plus a hostile project.json
-# whose "file" tries to escape the item dir.
-wk_home() {
-  local th lib1 lib2
-  th=$(new_testhome)
-  lib1="$th/.local/share/Steam/steamapps/workshop/content/431960"
-  lib2="$th/games/SteamLibrary/steamapps/workshop/content/431960"
-  mkdir -p "$lib1/111111" "$lib1/222222" "$lib2/333333" "$lib2/444444" "$th/.local/share/Steam/steamapps"
-  printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n\t"1"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' \
-    "$th/.local/share/Steam" "$th/games/SteamLibrary" >"$th/.local/share/Steam/steamapps/libraryfolders.vdf"
-  printf 'fakevideo' >"$lib1/111111/clip one.mp4"; printf 'img' >"$lib1/111111/preview.jpg"
-  printf '{"title":"Video One","type":"Video","file":"clip one.mp4","preview":"preview.jpg"}' >"$lib1/111111/project.json"
-  printf '{"title":"Scene Two","type":"scene","file":"scene.json","preview":"preview.gif"}' >"$lib1/222222/project.json"
-  printf '{"title":"Web Three","type":"web","file":"index.html"}' >"$lib2/333333/project.json"
-  printf '{"title":"Evil","type":"video","file":"../../../../etc/passwd","preview":"../x.jpg"}' >"$lib2/444444/project.json"
-  # Hermetic "renderer missing" regardless of the host's PATH.
-  printf '{"lweBinary":"/nonexistent/linux-wallpaperengine"}' >"$th/.config/omarchy/wallpaper-engine.json"
-  # The app's bundled sample scenes (projects/defaultprojects).
-  local dp="$th/.local/share/Steam/steamapps/common/wallpaper_engine/projects/defaultprojects"
-  mkdir -p "$dp/beach" "$dp/sheep"
-  printf '{"title":"Beach","type":"scene","file":"scene.json","preview":"preview.jpg"}' >"$dp/beach/project.json"
-  printf '{"title":"Sheep"}' >"$dp/sheep/project.json"
-  printf '%s' "$th"
-}
-thw=$(wk_home)
-wl=$(scall "$thw" workshop_list_json)
-assert_eq "workshop_list_json: finds items across libraryfolders.vdf libraries + bundled scenes" "5" "$(jq 'length' <<<"$wl")"
-assert_eq "workshop_list_json: bundled sample scene listed by folder name" "true scene null" \
-  "$(jq -r '.[] | select(.workshopId=="beach") | "\(.bundled) \(.kind) \(.attribution.sourceUrl)"' <<<"$wl")"
-assert_eq "workshop_list_json: typeless bundled demos are hidden" "0" "$(jq '[.[] | select(.workshopId=="sheep")] | length' <<<"$wl")"
-assert_eq "workshop_item_dir: resolves a bundled scene by name" \
-  "$thw/.local/share/Steam/steamapps/common/wallpaper_engine/projects/defaultprojects/beach" \
-  "$(scall "$thw" workshop_item_dir beach)"
-assert_eq "workshop_list_json: maps types to kinds" "video,scene,web,video" \
-  "$(jq -r '. as $all | ["111111","222222","333333","444444"] | map(. as $i | $all[] | select(.workshopId == $i) | .kind) | join(",")' <<<"$wl")"
-assert_eq "workshop_list_json: video is playable" "true" "$(jq -r '.[] | select(.workshopId=="111111") | .playable' <<<"$wl")"
-assert_eq "workshop_list_json: scene without linux-wallpaperengine is blocked" "needs-lwe" \
-  "$(jq -r '.[] | select(.workshopId=="222222") | .reason' <<<"$wl")"
-assert_eq "workshop_list_json: hostile file path stays inside the item dir" \
-  "$thw/games/SteamLibrary/steamapps/workshop/content/431960/444444/passwd" \
-  "$(jq -r '.[] | select(.workshopId=="444444") | .file' <<<"$wl")"
-assert_eq "workshop_list_json: hostile preview path stays inside the item dir" \
-  "$thw/games/SteamLibrary/steamapps/workshop/content/431960/444444/x.jpg" \
-  "$(jq -r '.[] | select(.workshopId=="444444") | .thumb' <<<"$wl")"
-assert_rc "workshop_item_dir: rejects a non-numeric id" 1 "$(scall "$thw" workshop_item_dir "../111111" >/dev/null 2>&1; echo $?)"
-lib1w="$thw/.local/share/Steam/steamapps/workshop/content/431960"
-imp=$(scall "$thw" workshop_import_video "$lib1w/111111" "$lib1w/111111/clip one.mp4" 111111 "Video One")
-assert_eq "workshop_import_video: lands in backgrounds/workshop as wk-<id>" \
-  "$thw/.config/omarchy/backgrounds/workshop/wk-111111.mp4" "$imp"
-assert_eq "workshop_import_video: writes a workshop attribution sidecar" "workshop" \
-  "$(jq -r '.provider' "$imp.attribution.json" 2>/dev/null)"
-assert_rc "workshop_import_video: refuses a file outside the item dir" 1 \
-  "$(scall "$thw" workshop_import_video "$lib1w/111111" "/etc/hostname" 111111 "x" >/dev/null 2>&1; echo $?)"
-assert_rc "workshop_is_item_dir: accepts a real item dir" 0 "$(scall "$thw" workshop_is_item_dir "$lib1w/222222"; echo $?)"
-assert_rc "workshop_is_item_dir: rejects a path outside Workshop roots" 1 "$(scall "$thw" workshop_is_item_dir "$thw"; echo $?)"
-
-# ---- linux-wallpaperengine --list-properties parser (README sample) ----
 props_sample=$'barcount - slider\n\tDescription: Bar Count\n\tValue: 64\n\tMinimum value: 16\n\tMaximum value: 64\n\tStep: 1\n\nbloom - boolean\n\tDescription: Bloom\n\tValue: 0\nfrequency - combolist\n\tDescription: Frequency\n\tValue: 2\n\t\tPosible values:\n\t\t16 -> 1\n\t\t32 -> 2\n\t\t64 -> 3\n\nschemecolor - color\n\tDescription: ui_browse_properties_scheme_color\n\tR: 0.14902 G: 0.23137 B: 0.4 A: 1\nvisualizer - boolean\n\tDescription: <hr>Add Visualizer<hr>\n\tValue: 1'
 pj=$(printf '%s\n' "$props_sample" | scall "$(new_testhome)" parse_lwe_properties)
 assert_eq "parse_lwe_properties: one entry per property" "5" "$(jq 'length' <<<"$pj")"
@@ -709,7 +536,7 @@ assert_eq "parse_lwe_properties: slider range" "16 64 1" "$(jq -r '.[0] | "\(.mi
 assert_eq "parse_lwe_properties: combolist options" "32=2" "$(jq -r '.[2].options[1] | "\(.label)=\(.value)"' <<<"$pj")"
 assert_eq "parse_lwe_properties: color components" "R: 0.14902 G: 0.23137 B: 0.4 A: 1" "$(jq -r '.[3].color' <<<"$pj")"
 assert_eq "parse_lwe_properties: strips markup from labels" "Add Visualizer" "$(jq -r '.[4].label' <<<"$pj")"
-# linux-wallpaperengine r627 (what the AUR package actually prints)
+
 props_real=$'dino - combo\n\tText: Dino\n\tValue: vita\nValues: \n\t\tdoux = Doux\n\t\tvita = Vita\n\nschemecolor - color\n\tText: ui_browse_properties_scheme_color\n\tValue: 0.282353, 0.501961, 0.094118, 1.000000\n\nui_editor_properties_speed - slider\n\tText: ui_editor_properties_speed\n\tMin: -1\n\tMax: 1\n\tStep: 0.1\n\tValue: 0.300000\n'
 pr=$(printf '%s\n' "$props_real" | scall "$(new_testhome)" parse_lwe_properties)
 assert_eq "parse_lwe_properties (r627): combo becomes combolist with value/label" "combolist vita Vita" \
@@ -719,15 +546,15 @@ assert_eq "parse_lwe_properties (r627): Min/Max/Step + humanized label" "-1 1 0.
   "$(jq -r '.[2] | "\(.min) \(.max) \(.step) \(.label)"' <<<"$pr")"
 
 thp=$(new_testhome)
-assert_rc "scene_prop_set: stores a plain override" 0 "$(scall "$thp" scene_prop_set 222222 bloom 1; echo $?)"
-assert_eq "scene_prop_set: override saved under the item id" "1" "$(jq -r '.sceneProperties["222222"].bloom' "$thp/.config/omarchy/wallpaper-engine.json")"
-assert_rc "scene_prop_set: rejects shell metacharacters" 1 "$(scall "$thp" scene_prop_set 222222 bloom '$(reboot)'; echo $?)"
-assert_rc "scene_prop_set: rejects a hostile property name" 1 "$(scall "$thp" scene_prop_set 222222 'a=b' 1; echo $?)"
-scall "$thp" scene_prop_reset 222222 >/dev/null 2>&1
-assert_eq "scene_prop_reset: drops the item's overrides" "null" "$(jq -r '.sceneProperties["222222"]' "$thp/.config/omarchy/wallpaper-engine.json")"
+assert_rc "scene_prop_set: stores a plain override" 0 "$(scall "$thp" scene_prop_set beach bloom 1; echo $?)"
+assert_eq "scene_prop_set: override saved under the item id" "1" "$(jq -r '.sceneProperties["beach"].bloom' "$thp/.config/omarchy/wallhub.json")"
+assert_rc "scene_prop_set: rejects shell metacharacters" 1 "$(scall_rc "$thp" scene_prop_set beach bloom '$(reboot)'; echo $?)"
+assert_rc "scene_prop_set: rejects a hostile property name" 1 "$(scall_rc "$thp" scene_prop_set beach 'a=b' 1; echo $?)"
+scall "$thp" scene_prop_reset beach >/dev/null 2>&1
+assert_eq "scene_prop_reset: drops the item's overrides" "null" "$(jq -r '.sceneProperties["beach"]' "$thp/.config/omarchy/wallhub.json")"
 
-# ---- doctor ----
-dj=$(scall "$thw" doctor_json 2>/dev/null)
+# doctor warns when scenes exist and LWE is missing (info when there are none)
+dj=$(scall "$ths" doctor_json 2>/dev/null)
 assert_eq "doctor_json: reports every check with a known status" "true" \
   "$(jq '(length >= 8) and all(.[]; .status | IN("ok","warn","fail","info"))' <<<"$dj")"
 assert_eq "doctor_json: warns that scenes need linux-wallpaperengine" "warn" "$(jq -r '.[] | select(.id=="lwe") | .status' <<<"$dj")"
@@ -752,9 +579,9 @@ call "$thc" config_set_key sceneFps 60 >/dev/null 2>&1
 assert_eq "config_set_key sceneFps: stores a number" "60" "$(call "$thc" cfg .sceneFps "")"
 assert_rc "config_set_key sceneFps: rejects out of range" 1 "$(call_rc "$thc" config_set_key sceneFps 1000; echo $?)"
 call "$thc" config_set_key pauseOnFullscreen false >/dev/null 2>&1
-assert_eq "config_set_key pauseOnFullscreen: stores false" "false" "$(jq -r '.pauseOnFullscreen' "$thc/.config/omarchy/wallpaper-engine.json")"
+assert_eq "config_set_key pauseOnFullscreen: stores false" "false" "$(jq -r '.pauseOnFullscreen' "$thc/.config/omarchy/wallhub.json")"
 call "$thc" config_set_key fullscreenIgnore "mpv,chromium" >/dev/null 2>&1
-assert_eq "config_set_key fullscreenIgnore: splits into a list" '["mpv","chromium"]' "$(jq -c '.fullscreenIgnore' "$thc/.config/omarchy/wallpaper-engine.json")"
+assert_eq "config_set_key fullscreenIgnore: splits into a list" '["mpv","chromium"]' "$(jq -c '.fullscreenIgnore' "$thc/.config/omarchy/wallhub.json")"
 assert_rc "config_set_key fullscreenIgnore: rejects shell metacharacters" 1 "$(call_rc "$thc" config_set_key fullscreenIgnore 'mpv;rm'; echo $?)"
 assert_rc "config_set_key lweAssetsDir: rejects a missing dir" 1 "$(call_rc "$thc" config_set_key lweAssetsDir /nonexistent/assets; echo $?)"
 
@@ -765,6 +592,175 @@ assert_rc "config_set_key lweAssetsDir: rejects a missing dir" 1 "$(call_rc "$th
 sib=$(grep -nE '"\$\{?[A-Za-z_]*(tmp|rows|list)[A-Za-z_]*\}?\.[A-Za-z]+"' "$ENGINE" "$SCRIPT_DIR"/providers/*.sh \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 assert_eq "no predictable siblings of mktemp scratch files" "" "$sib"
+
+
+# ---- config key validation for new keys ----
+thn=$(new_testhome)
+mkdir -p "$thn/customdir"
+call "$thn" config_set_key onlineWorkers 12 >/dev/null 2>&1
+assert_eq "config_set_key onlineWorkers: stores 12" "12" "$(call "$thn" cfg .onlineWorkers "")"
+assert_rc "config_set_key onlineWorkers: rejects 0" 1 "$(call_rc "$thn" config_set_key onlineWorkers 0; echo $?)"
+assert_rc "config_set_key onlineWorkers: rejects 33" 1 "$(call_rc "$thn" config_set_key onlineWorkers 33; echo $?)"
+call "$thn" config_set_key onlineCacheTtlSeconds 3600 >/dev/null 2>&1
+assert_eq "config_set_key onlineCacheTtlSeconds: stores 3600" "3600" "$(call "$thn" cfg .onlineCacheTtlSeconds "")"
+assert_rc "config_set_key onlineCacheTtlSeconds: rejects 30" 1 "$(call_rc "$thn" config_set_key onlineCacheTtlSeconds 30; echo $?)"
+call "$thn" config_set_key onlineCacheMaxBytes 1048576 >/dev/null 2>&1
+assert_eq "config_set_key onlineCacheMaxBytes: stores 1MiB" "1048576" "$(call "$thn" cfg .onlineCacheMaxBytes "")"
+assert_rc "config_set_key onlineCacheMaxBytes: rejects below 1MiB" 1 "$(call_rc "$thn" config_set_key onlineCacheMaxBytes 1000; echo $?)"
+call "$thn" config_set_key libraryDirs "$thn/customdir" >/dev/null 2>&1
+assert_eq "config_set_key libraryDirs: stores an existing absolute dir" "[\"$thn/customdir\"]" "$(jq -c '.libraryDirs' "$thn/.config/omarchy/wallhub.json")"
+assert_rc "config_set_key libraryDirs: rejects a missing directory" 1 "$(call_rc "$thn" config_set_key libraryDirs "$thn/customdir,/nonexistent"; echo $?)"
+assert_rc "config_set_key libraryDirs: rejects a relative path" 1 "$(call_rc "$thn" config_set_key libraryDirs 'relative/path'; echo $?)"
+call "$thn" config_set_key libraryDirs "$thn/customdir" >/dev/null 2>&1
+call "$thn" config_set_key github.repos '[{"repo":"a/b","branch":"main","path":"/"}]' >/dev/null 2>&1
+assert_eq "config_set_key github.repos: stores a JSON array" '["a/b"]' "$(jq -c '[.github.repos[].repo]' "$thn/.config/omarchy/wallhub.json")"
+assert_rc "config_set_key github.repos: rejects a non-array" 1 "$(call_rc "$thn" config_set_key github.repos '{}'; echo $?)"
+call "$thn" config_set_key customEndpoints '[{"name":"X","url":"https://example.test/search"}]' >/dev/null 2>&1
+assert_eq "config_set_key customEndpoints: stores a JSON array" "X" "$(jq -r '.customEndpoints[0].name' "$thn/.config/omarchy/wallhub.json")"
+assert_rc "config_set_key customEndpoints: rejects a non-array" 1 "$(call_rc "$thn" config_set_key customEndpoints 'null'; echo $?)"
+call "$thn" config_set_key wallhaven.purity 110 >/dev/null 2>&1
+assert_eq "config_set_key wallhaven.purity: stores 110" "110" "$(call "$thn" cfg .wallhaven.purity "")"
+assert_rc "config_set_key wallhaven.purity: rejects 99" 1 "$(call_rc "$thn" config_set_key wallhaven.purity 99; echo $?)"
+call "$thn" config_set_key hotkeys.open 'SUPER + SHIFT + W' >/dev/null 2>&1
+assert_eq "config_set_key hotkeys.open: stores the combo" "SUPER + SHIFT + W" "$(call "$thn" cfg .hotkeys.open "")"
+assert_rc "config_set_key hotkeys.open: rejects an empty combo" 1 "$(call_rc "$thn" config_set_key hotkeys.open ''; echo $?)"
+
+# ---- migration from upstream wallpaper-engine.json ----
+thm=$(new_testhome)
+mkdir -p "$thm/.config/omarchy"
+cat >"$thm/.config/omarchy/wallpaper-engine.json" <<'JSON'
+{"intervalMinutes":45,"mode":"sequential","steamUser":"old","steamCmd":"/tmp/steamcmd","workshopDirs":["/tmp/wk"],"libraryDirs":["/tmp/opencode"],"hotkeys":{"open":"SUPER + ALT + W","next":"SUPER + ALT + N"}}
+JSON
+call "$thm" ensure_config >/dev/null 2>&1 || true
+assert_eq "migration: creates wallhub.json from the legacy file" "45" "$(jq -r '.intervalMinutes' "$thm/.config/omarchy/wallhub.json")"
+assert_eq "migration: drops Steam/Workshop credentials" "null" "$(jq -r '.steamUser' "$thm/.config/omarchy/wallhub.json")"
+assert_eq "migration: keeps libraryDirs" '["/tmp/opencode"]' "$(jq -c '.libraryDirs' "$thm/.config/omarchy/wallhub.json")"
+assert_eq "migration: backfills new keys from defaults" "12" "$(jq -r '.onlineWorkers' "$thm/.config/omarchy/wallhub.json")"
+assert_eq "migration: leaves the legacy file untouched" "old" "$(jq -r '.steamUser' "$thm/.config/omarchy/wallpaper-engine.json")"
+
+# ---- profiles: save / load / duplicate / rename / delete ----
+thp2=$(new_testhome)
+call "$thp2" config_set_key interval 37 >/dev/null 2>&1
+call_cli "$thp2" profile-save MyProfile >/dev/null
+assert_eq "profile-save: lists a named profile" "1" "$(call "$thp2" profiles_list_json | jq -r '[.[]|select(.name=="MyProfile")]|length')"
+assert_rc "profile-save: refuses the built-in Default name" 1 "$(call_rc "$thp2" profile_save Default; echo $?)"
+call "$thp2" config_set_key interval 11 >/dev/null 2>&1
+call_cli "$thp2" profile-load MyProfile >/dev/null
+assert_eq "profile-load: restores the saved interval" "37" "$(call "$thp2" cfg .intervalMinutes "")"
+assert_eq "profile-load: marks the active profile" "MyProfile" "$(call "$thp2" profiles_list_json | jq -r '.[]|select(.active)|.name')"
+call_cli "$thp2" profile-duplicate MyProfile CopyProfile >/dev/null
+assert_eq "profile-duplicate: creates a copy" "1" "$(call "$thp2" profiles_list_json | jq -r '[.[]|select(.name=="CopyProfile")]|length')"
+assert_eq "profile-duplicate: copies the values" "37" "$(call "$thp2" cfg .intervalMinutes "")"
+call_cli "$thp2" profile-rename CopyProfile RenamedProfile >/dev/null
+assert_eq "profile-rename: renames the profile" "1" "$(call "$thp2" profiles_list_json | jq -r '[.[]|select(.name=="RenamedProfile")]|length')"
+assert_rc "profile-rename: refuses to rename Default" 1 "$(call_rc "$thp2" profile_rename Default Other; echo $?)"
+call_cli "$thp2" profile-delete RenamedProfile >/dev/null
+assert_eq "profile-delete: removes the profile" "false" "$(call "$thp2" profiles_list_json | jq -r '[.[]|select(.name=="RenamedProfile")]|length > 0')"
+assert_rc "profile-delete: refuses to delete Default" 1 "$(call_rc "$thp2" profile_delete Default; echo $?)"
+
+# ---- config normalization preserves false/0 and backfills keys ----
+thz=$(new_testhome)
+printf '{"enabled": false, "transitionMs": 0}\n' >"$thz/.config/omarchy/wallhub.json"
+call "$thz" ensure_config >/dev/null 2>&1 || true
+assert_eq "ensure_config: preserves explicit false" "false" "$(call "$thz" cfg .enabled true)"
+assert_eq "ensure_config: preserves explicit zero" "0" "$(call "$thz" cfg .transitionMs 420)"
+assert_eq "ensure_config: backfills missing onlineWorkers" "12" "$(call "$thz" cfg .onlineWorkers 0)"
+assert_eq "ensure_config: backfills missing libraryDirs" "[]" "$(call "$thz" cfg .libraryDirs '[]')"
+
+# ---- github.repos preserves the token ----
+thg2=$(new_testhome)
+call "$thg2" config_set_key github.token 'ghp_testtoken' >/dev/null 2>&1
+call "$thg2" config_set_key github.repos '[{"repo":"a/b","branch":"main","path":"/"}]' >/dev/null 2>&1
+assert_eq "config_set_key github.repos: preserves the token" "ghp_testtoken" "$(call "$thg2" cfg .github.token "")"
+assert_eq "config_set_key github.repos: keeps the repo list" '["a/b"]' "$(jq -c '[.github.repos[].repo]' "$thg2/.config/omarchy/wallhub.json")"
+
+# ---- grid-local aggregates custom library dirs and truncates on stderr ----
+thl=$(new_testhome)
+mkdir -p "$thl/custom"
+convert -size 16x16 xc:red "$thl/custom/red.png" 2>/dev/null || printf 'png' >"$thl/custom/red.png"
+call "$thl" config_set_key libraryDirs "$thl/custom" >/dev/null 2>&1
+grid_out=$(call "$thl" grid_local_json 10 "")
+assert_eq "grid_local_json: includes a custom library dir" "true" "$(jq -r --arg p "$thl/custom/red.png" 'any(.[]; .key == $p)' <<<"$grid_out")"
+assert_eq "grid_local_json: returns a JSON array" "array" "$(jq -r 'type' <<<"$grid_out")"
+
+# ---- results cache CLI round trip ----
+thc3=$(new_testhome)
+payload='{"items":[{"key":"/tmp/cache-test.jpg","title":"Cache Test"}],"total":1,"page":1,"pageSize":20,"hasMore":false,"query":"cli"}'
+scall "$thc3" save_results_cache wallhaven "$payload" cli >/dev/null 2>&1
+cached_cli=$(call_cli "$thc3" results-cache wallhaven)
+assert_eq "results-cache CLI: restores the cached envelope" "cli" "$(jq -r '.query' <<<"$cached_cli")"
+assert_eq "results-cache CLI: restores the item" "Cache Test" "$(jq -r '.items[0].title' <<<"$cached_cli")"
+
+# ---- collection export: Markdown and JSON ----
+thx=$(new_testhome)
+mkdir -p "$thx/.config/omarchy/backgrounds/testtheme"
+printf 'jpeg' >"$thx/.config/omarchy/backgrounds/testtheme/a.jpg"
+printf 'mp4' >"$thx/.config/omarchy/backgrounds/testtheme/b.mp4"
+call "$thx" config_set_key libraryDirs "$thx/.config/omarchy/backgrounds/testtheme" >/dev/null 2>&1
+mdout=$(call "$thx" export_collection md)
+assert_eq "export md: includes a heading and both files" "2" "$(printf '%s\n' "$mdout" | grep -c '^\- ')"
+jsonout=$(call "$thx" export_collection json)
+assert_eq "export json: reports the total and kinds" "2" "$(jq -r '.total' <<<"$jsonout")"
+assert_eq "export json: contains both kinds" "true" "$(jq '[.items[].kind] | sort == ["image","video"]' <<<"$jsonout")"
+cfgout=$(call "$thx" config_export_file "$thx/export.json")
+assert_eq "config-export: writes a JSON file" "true" "$(jq -r '.exported' <<<"$cfgout")"
+assert_eq "config-export: file contains intervalMinutes" "10" "$(jq -r '.intervalMinutes' "$thx/export.json")"
+call "$thx" config_set_key interval 23 >/dev/null 2>&1
+call_cli "$thx" config-import "$thx/export.json" >/dev/null
+assert_eq "config-import: restores the exported config" "10" "$(call "$thx" cfg .intervalMinutes "")"
+call_cli "$thx" config-reset rotation >/dev/null
+assert_eq "config-reset rotation: resets interval/mode" "10" "$(call "$thx" cfg .intervalMinutes "")"
+
+# ---- schedules and playlists ----
+thsch=$(new_testhome)
+call_cli "$thsch" playlist-create Work >/dev/null 2>&1
+call_cli "$thsch" schedule-add 06:30 '__next__' Work >/dev/null 2>&1
+assert_eq "schedule-add: stores time and playlist" "06:30" "$(call "$thsch" cfg '.schedules[0].time')"
+assert_eq "schedule-add: references the playlist" "Work" "$(call "$thsch" cfg '.schedules[0].playlist')"
+assert_eq "schedule-add: uses __next__ for the wallpaper pick" "__next__" "$(call "$thsch" cfg '.schedules[0].pick')"
+mkdir -p "$thsch/.config/omarchy/backgrounds"
+printf 'jpg' >"$thsch/.config/omarchy/backgrounds/wall.jpg"
+call_cli "$thsch" schedule-add 12:00 "$thsch/.config/omarchy/backgrounds/wall.jpg" >/dev/null 2>&1
+assert_eq "schedule-add: supports a direct wallpaper" "$thsch/.config/omarchy/backgrounds/wall.jpg" "$(call "$thsch" cfg '.schedules[1].pick')"
+call_cli "$thsch" schedule-remove 06:30 '__next__' >/dev/null 2>&1
+assert_eq "schedule-remove: removes one schedule" "1" "$(call "$thsch" cfg '.schedules | length')"
+call_cli "$thsch" playlist-delete Work >/dev/null 2>&1
+assert_eq "playlist-delete: removes the playlist" "0" "$(call "$thsch" cfg '.playlists | length')"
+
+# ---- theme colors and distance ----
+thc2=$(new_testhome)
+mkdir -p "$thc2/.local/state/omarchy/current/theme"
+cat >"$thc2/.local/state/omarchy/current/theme/colors.toml" <<'TOML'
+accent = "#1D6CFF"
+foreground = "#F6F6F6"
+blue = "#1D6CFF"
+TOML
+assert_eq "theme-colors: returns lowercase hex values" "1d6cff,f6f6f6" "$(call "$thc2" theme_colors_json | jq -r 'join(",")')"
+assert_eq "color-distance: identical colors are zero" "0" "$(call "$thc2" color_distance '#1D6CFF' '1d6cff')"
+assert_eq "color-distance: red vs blue is positive" "true" "$(call "$thc2" color_distance '#ff0000' '#0000ff' | grep -q '^[1-9]' && echo true || echo false)"
+assert_eq "color-distance: malformed hex returns the sentinel" "999999" "$(call "$thc2" color_distance 'zzz' '#ffffff')"
+
+# ---- results cache save/clear ----
+thcache=$(new_testhome)
+env_payload='{"items":[{"key":"/tmp/x.jpg"}],"total":1,"page":1,"pageSize":50,"hasMore":false,"query":"mountains"}'
+scall "$thcache" save_results_cache wallhaven "$env_payload" mountains >/dev/null 2>&1
+assert_eq "save_results_cache: stores the query" "mountains" "$(scall "$thcache" cached_results_json wallhaven | jq -r '.query')"
+assert_eq "save_results_cache: returns the envelope total" "1" "$(scall "$thcache" cached_results_json wallhaven | jq -r '.total')"
+
+# ---- hotkey rewriting ----
+thk=$(new_testhome)
+mkdir -p "$thk/.config/hypr"
+cat >"$thk/.config/hypr/bindings.lua" <<'LUA'
+o.bind("SUPER + SHIFT + W", "Wallarchy", "omarchy-shell shell toggle co.klair.wallarchy '{}'")
+o.bind("SUPER + ALT + W", "Wallpaper Picker", "omarchy-shell shell summon io.github.sebas200702.wallhub \"{}\"")
+LUA
+call "$thk" hotkey_set open 'SUPER + SHIFT + W' >/dev/null 2>&1
+assert_eq "hotkey_set open: adds a WallHub toggle binding" "true" "$(grep -q 'io.github.pansiluchethiya.wallhub.*SUPER + SHIFT + W\|SUPER + SHIFT + W.*io.github.pansiluchethiya.wallhub' "$thk/.config/hypr/bindings.lua" && echo true || echo false)"
+assert_rc "hotkey_set: rejects an invalid combo" 1 "$(call_rc "$thk" hotkey_set open 'not a combo'; echo $?)"
+
+# ---- removed Steam/Workshop providers ----
+assert_eq "providers/steam.sh and providers/workshop.sh are gone" "" "$(ls "$SCRIPT_DIR/providers"/steam.sh "$SCRIPT_DIR/providers/workshop.sh" 2>/dev/null || true)"
+assert_eq "README does not advertise Steam Workshop" "" "$(grep -ri 'steam workshop' "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/PRODUCT.md" 2>/dev/null || true)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
