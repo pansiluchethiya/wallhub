@@ -4426,7 +4426,6 @@ Item {
                       onTextChanged: root.settingsSearch = text
                       font.family: root.fontFamily
                       font.pixelSize: 12
-                      padding: 10; padding.right: 10
                     }
                     ActionButton {
                       label: strings.t("Open config")
