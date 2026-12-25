@@ -1714,22 +1714,18 @@ Item {
 
   function createPlaylist() {
     var n = root.newPlaylistName.trim()
-    if (n === "") { root.errorText = "Name the playlist first"; return }
+    if (n === "") { root.errorText = strings.t("Name the playlist first"); return }
     root.newPlaylistName = ""
-    mutate(["playlist-create", n], "Playlist created: " + n)
+    mutate(["playlist-create", n], strings.t("Playlist created: %1").arg(n))
   }
 
   function createSchedule() {
     var t = root.newScheduleTime.trim()
     var p = root.newSchedulePick.trim()
-    if (t === "" || p === "") { root.errorText = "Enter a time (HH:MM) and a filename"; return }
+    if (t === "" || p === "") { root.errorText = strings.t("Enter a time (HH:MM) and a filename"); return }
     root.newScheduleTime = ""
     root.newSchedulePick = ""
-    mutate(["schedule-add", t, p], "Schedule added: " + t)
-  }
-
-  function removeSchedule(time, pick) {
-    mutate(["schedule-remove", time, pick], "Schedule removed")
+    mutate(["schedule-add", t, p], strings.t("Schedule added: %1").arg(t))
   }
 
   function deleteViewingPlaylist() {
